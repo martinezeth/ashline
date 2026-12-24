@@ -1,0 +1,355 @@
+"""Sweep engine shared by the CLI and the local UI, so both have the same effects."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from ashline.llm import LLMClient, LLMError, PatchEdit
+from ashline.receipt import (
+    create_receipt,
+    generate_keypair,
+    load_private_key,
+    public_pem_for,
+    render_markdown,
+)
+from ashline.rewriter import apply_edits, build_redacted_prompt, read_source, write_source
+from ashline.scanner import (
+    Finding,
+    env_var_for,
+    git_root,
+    is_aws_access_key_id,
+    run_gitleaks,
+    sanitize_env_var,
+)
+from ashline.vaults.base import VaultAdapter
+from ashline.vaults.local import LocalVault
+from ashline.verifiers import VerifyResult, get_verifier
+from ashline.wire import LeakGuard, WireLeakError
+
+VAULT_NAMES = ("local", "1password", "aws")
+
+# Names an LLM suggestion must not repoint at a secret.
+_RESERVED_ENV_VARS = frozenset(
+    {"PATH", "HOME", "SHELL", "USER", "LD_PRELOAD", "LD_LIBRARY_PATH", "PYTHONPATH", "NODE_OPTIONS"}
+)
+
+
+class SweepError(RuntimeError):
+    """A sweep step failed. The message never contains a secret."""
+
+
+def config_dir() -> Path:
+    return Path.home() / ".config" / "ashline"
+
+
+def origin_url(path: str) -> str:
+    try:
+        result = subprocess.run(
+            ["git", "-C", path, "config", "--get", "remote.origin.url"],
+            capture_output=True,
+            text=True,
+        )
+    except OSError:
+        return ""
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def get_repo_name(path: str) -> str:
+    # Drop scheme, any user:token@ credentials and host, for URL and scp-style remotes.
+    url = re.sub(r"^[a-z][a-z0-9+.-]*://", "", origin_url(path), flags=re.I)
+    url = url.rsplit("@", 1)[-1].rstrip("/").removesuffix(".git")
+    parts = [p for p in re.split(r"[/:]", url) if p]
+    return "/".join(parts[1:][-2:] or parts) or Path(path).resolve().name
+
+
+def get_commit_sha(path: str) -> str:
+    try:
+        result = subprocess.run(
+            ["git", "-C", path, "rev-parse", "HEAD"], capture_output=True, text=True
+        )
+    except OSError:
+        return "unknown"
+    return result.stdout.strip()[:7] if result.returncode == 0 else "unknown"
+
+
+def get_vault(name: str, scan_root: Path) -> VaultAdapter:
+    if name == "local":
+        return LocalVault(env_path=scan_root / ".env")
+    if name == "1password":
+        from ashline.vaults.onepassword import OnePasswordVault
+
+        return OnePasswordVault()
+    if name == "aws":
+        from ashline.vaults.aws import AWSVault
+
+        return AWSVault()
+    raise SweepError(f"Unknown vault: {name}. Use local, 1password, or aws.")
+
+
+def safe_detail(exc: Exception) -> str:
+    """Describe exc using its message only when that is known to hold no URL, key or payload."""
+    known = isinstance(exc, (LLMError, WireLeakError, RuntimeError))
+    return str(exc) if known else type(exc).__name__
+
+
+def write_private_key(path: Path, pem: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(pem)
+    path.chmod(0o600)
+
+
+def load_signing_key(
+    private_key: str | None = None, notify: Callable[[str], None] = lambda _message: None
+) -> bytes:
+    """Load the signing key, generating the default keypair only if no private key exists."""
+    folder = config_dir()
+    path = Path(private_key) if private_key else folder / "ashline.pem"
+    if not private_key and not path.exists():
+        pem, public_pem = generate_keypair()
+        write_private_key(path, pem)
+        (folder / "ashline.pub").write_bytes(public_pem)
+        notify(f"Generated keypair at {folder}")
+        return pem
+
+    failure = ""
+    try:
+        pem = path.read_bytes()
+        load_private_key(pem)
+    except (OSError, ValueError, TypeError) as exc:
+        failure = type(exc).__name__
+    if failure:
+        raise SweepError(f"Cannot load Ed25519 private key {path} ({failure})")
+    if not private_key:
+        notify(f"Using existing keypair at {folder}")
+        default_pub = folder / "ashline.pub"
+        if not default_pub.exists():
+            default_pub.write_bytes(public_pem_for(pem))
+    return pem
+
+
+def assign_env_vars(
+    findings: list[Finding],
+    suggestions: dict[str, str],
+    in_tree: set[str],
+    vault: VaultAdapter,
+) -> dict[str, str]:
+    """Give each distinct secret its own env var name, keyed by finding handle.
+
+    A name whose vault entry holds a different value is skipped for secrets still in
+    the working tree, so storing them never overwrites an existing entry.
+    """
+    by_secret: dict[str, str] = {}
+    used: set[str] = set()
+    for f in sorted(findings, key=lambda f: f.handle not in in_tree):
+        raw = f._raw_value
+        if raw in by_secret:
+            continue
+        stored_as = vault.find_key(raw) if isinstance(vault, LocalVault) else None
+        base = sanitize_env_var(suggestions.get(f.handle) or env_var_for(f))
+        if base in _RESERVED_ENV_VARS:
+            base = env_var_for(f)
+        var, suffix = stored_as or base, 2
+        while var in used or (
+            f.handle in in_tree and vault.exists(var) and vault.get(var) != raw
+        ):
+            var = f"{base}_{suffix}"
+            suffix += 1
+        by_secret[raw] = var
+        used.add(var)
+    return {f.handle: by_secret[f._raw_value] for f in findings}
+
+
+def store_in_vault(vault: VaultAdapter, env_var: str, value: str) -> None:
+    """Store value and read it back, so code is never rewritten to point at a bad entry."""
+    if vault.exists(env_var):
+        return
+    vault.put(env_var, value)
+    if (vault.get(env_var) or "").strip() != value.strip():
+        raise SweepError(f"{vault.name} vault did not return the value stored for {env_var}")
+
+
+def find_aws_pair(findings: list[Finding], target: Finding) -> tuple[Finding, Finding] | None:
+    """Return (access key ID, secret) for target, or None if the match is ambiguous.
+
+    Pairs by proximity within a file. Across files, only a sole candidate is accepted:
+    a wrong pairing could report a live key as revoked.
+    """
+    target_is_id = is_aws_access_key_id(target._raw_value)
+    others = [
+        f
+        for f in findings
+        if f.provider == "aws" and is_aws_access_key_id(f._raw_value) != target_is_id
+    ]
+    same_file = [f for f in others if f.file_path == target.file_path]
+    if same_file:
+        # On a tie, prefer the usual order: the ID comes before its secret.
+        partner = min(
+            same_file,
+            key=lambda f: (abs(f.line - target.line), (f.line < target.line) == target_is_id),
+        )
+    else:
+        same_kind = {
+            f._raw_value
+            for f in findings
+            if f.provider == "aws" and is_aws_access_key_id(f._raw_value) == target_is_id
+        }
+        if len({f._raw_value for f in others}) != 1 or len(same_kind) != 1:
+            return None
+        partner = others[0]
+    return (target, partner) if target_is_id else (partner, target)
+
+
+class Scan:
+    """Findings for one repository, with absolute paths and where each secret still is."""
+
+    def __init__(self, path: str) -> None:
+        self.path = path
+        self.findings = run_gitleaks(path)
+        self.root = git_root(path).resolve()
+        self.in_tree: set[str] = set()
+        for f in self.findings:
+            f.file_path = str(self.root / f.file_path)
+            source = Path(f.file_path)
+            if source.is_file() and f._raw_value in read_source(source):
+                self.in_tree.add(f.handle)
+
+
+class Sweep:
+    """One sweep over a scan. Nothing is written until store() and apply()."""
+
+    def __init__(self, scan: Scan, vault: VaultAdapter) -> None:
+        self.scan = scan
+        self.vault = vault
+        self.findings = scan.findings
+        self.in_tree = scan.in_tree
+        self.vault_file = str(vault.env_path) if isinstance(vault, LocalVault) else None
+        self.rewritable = [
+            f for f in self.findings if f.handle in self.in_tree and f.file_path != self.vault_file
+        ]
+        self.guard = LeakGuard()
+        for f in self.findings:
+            self.guard.register(f._raw_value)
+        self.edits: list[PatchEdit] = []
+        self.env_vars: dict[str, str] = {}
+
+    @property
+    def vault_file_is_committed(self) -> bool:
+        return any(f.file_path == self.vault_file for f in self.findings)
+
+    def model_prompt(self) -> str:
+        return build_redacted_prompt(self.rewritable, self.scan.root)
+
+    def ask_model(self, client: LLMClient) -> None:
+        self.edits = client.get_patch_edits(self.model_prompt())
+
+    def assign(self) -> None:
+        self.env_vars = assign_env_vars(
+            self.findings, {e.handle: e.env_var for e in self.edits}, self.in_tree, self.vault
+        )
+
+    def store(self) -> None:
+        for f in self.rewritable:
+            store_in_vault(self.vault, self.env_vars[f.handle], f._raw_value)
+
+    def rewrites(self, warn: Callable[[str], None] | None = None) -> dict[str, str]:
+        """New content for each file that needs rewriting."""
+        return {
+            path: apply_edits(
+                path,
+                [f for f in self.rewritable if f.file_path == path],
+                self.edits,
+                self.env_vars,
+                warn,
+            )
+            for path in sorted({f.file_path for f in self.rewritable})
+        }
+
+    def apply(self, rewrites: dict[str, str]) -> list[Finding]:
+        """Write the files. Returns findings whose secret is still in the new content."""
+        for path, content in rewrites.items():
+            write_source(Path(path), content)
+        return [f for f in self.rewritable if f._raw_value in rewrites.get(f.file_path, "")]
+
+    def check(
+        self,
+        http_client: httpx.Client,
+        on_result: Callable[[Finding, VerifyResult | None], None] = lambda _f, _r: None,
+        on_key: Callable[[Finding, str, str | None], None] = lambda _f, _old, _new: None,
+    ) -> dict[str, VerifyResult]:
+        """Deterministic Check: ask each provider about its old key, and new key if replaced.
+
+        on_result gets None when half of an AWS key pair is missing. on_key receives raw
+        keys just before they are checked; callers must not output them.
+        """
+        results: dict[str, VerifyResult] = {}
+        for f in self.findings:
+            verifier_cls = get_verifier(f.provider)
+            if verifier_cls is None:
+                continue
+            old_key: str | None = f._raw_value
+            new_key = self.vault.get(self.env_vars[f.handle])
+            if f.provider == "aws":
+                # AWS can only be checked with the access key ID and secret together.
+                old_key = new_key = None
+                pair = find_aws_pair(self.findings, f)
+                if pair:
+                    old_key = ":".join(p._raw_value for p in pair)
+                    new_parts = [self.vault.get(self.env_vars[p.handle]) for p in pair]
+                    if all(new_parts):
+                        new_key = ":".join(p for p in new_parts if p)
+            if old_key is None:
+                on_result(f, None)
+                continue
+            if new_key == old_key:
+                new_key = None
+            on_key(f, old_key, new_key)
+            results[f.handle] = verifier_cls.verify(
+                old_key, new_key=new_key, http_client=http_client
+            )
+            on_result(f, results[f.handle])
+        return results
+
+    def write_receipt(
+        self, results: dict[str, VerifyResult], private_key_pem: bytes, key_id: str
+    ) -> dict[str, Any]:
+        entries: list[dict[str, Any]] = []
+        for f in self.findings:
+            vr = results.get(f.handle)
+            entries.append(
+                {
+                    "handle": f.handle,
+                    "provider": f.provider,
+                    "fingerprint": f.fingerprint,
+                    "vault": self.vault.name,
+                    "env_var": self.env_vars[f.handle],
+                    "old_key_status": vr.old_key_status if vr else "unknown",
+                    "old_http_code": vr.old_http_code if vr else None,
+                    "new_key_status": vr.new_key_status if vr else "unknown",
+                    "new_http_code": vr.new_http_code if vr else None,
+                    "agent_claim_verified": vr.agent_claim_verified if vr else False,
+                }
+            )
+        receipt = create_receipt(
+            repo=get_repo_name(self.scan.path),
+            commit_sha=get_commit_sha(self.scan.path),
+            event_type="leak",
+            wire_secrets_sent=self.guard.wire_secrets_sent,
+            findings=entries,
+            private_key_pem=private_key_pem,
+            key_id=key_id,
+        )
+        out_dir = self.scan.root / ".ashline"
+        out_dir.mkdir(exist_ok=True)
+        (out_dir / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
+        (out_dir / "receipt.md").write_text(render_markdown(receipt))
+        return receipt

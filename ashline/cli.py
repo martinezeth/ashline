@@ -1,0 +1,406 @@
+"""Ashline CLI: scan, sweep, verify, ui, keygen."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, NoReturn, Optional
+
+import httpx
+import typer
+from rich.console import Console
+from rich.markup import escape
+from rich.table import Table
+
+from ashline import __version__
+from ashline.engine import get_repo_name as _get_repo_name  # noqa: F401
+
+if TYPE_CHECKING:
+    from ashline.scanner import Finding
+    from ashline.verifiers import VerifyResult
+
+app = typer.Typer(
+    name="ashline",
+    help=(
+        "Find leaked secrets, rewrite them without showing them to a model, and check with "
+        "the provider that the old keys are revoked."
+    ),
+    no_args_is_help=True,
+    # Tracebacks must never print local variables: they can hold raw secrets.
+    pretty_exceptions_show_locals=False,
+)
+console = Console()
+
+_SCAN_EXIT_CODES = (
+    "Exit codes: 0 no secrets found, 1 secrets found, 2 the scan could not run "
+    "(invalid path or gitleaks failure)."
+)
+_SWEEP_EXIT_CODES = (
+    "Exit codes: 0 no old key is known to be live, 1 an old key is still live, 2 the sweep "
+    "could not run. Exit 0 does not prove revocation: keys reported as unknown are not proven "
+    "revoked. Use 'ashline verify' for that."
+)
+_VERIFY_EXIT_CODES = (
+    "Exit codes: 0 the signature is valid and every old key is revoked, 1 anything else, "
+    "including a missing receipt or an unknown key status."
+)
+
+
+def _fail(message: str, code: int = 1) -> NoReturn:
+    console.print(f"[red]Error:[/red] {escape(message)}", soft_wrap=True)
+    raise typer.Exit(code)
+
+
+def _print_json(data: dict[str, Any]) -> None:
+    typer.echo(json.dumps(data, indent=2))
+
+
+@app.command(epilog=_SCAN_EXIT_CODES)
+def scan(
+    path: str = typer.Argument(".", help="Repository path to scan"),
+    staged: bool = typer.Option(False, "--staged", help="Scan staged changes only"),
+    log_opts: Optional[str] = typer.Option(
+        None, "--log-opts", help="Git log options for commit range"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Print redacted JSON on stdout"),
+) -> None:
+    """Run gitleaks to find leaked secrets."""
+    from ashline.scanner import run_gitleaks
+
+    try:
+        findings = run_gitleaks(path, staged=staged, log_opts=log_opts)
+    except (RuntimeError, OSError, ValueError) as e:
+        # A ValueError (unreadable report) could quote the report, so only its type is shown.
+        detail = str(e) if isinstance(e, RuntimeError) else f"Scan failed: {type(e).__name__}"
+        if as_json:
+            _print_json({"error": detail})
+            raise typer.Exit(2)
+        _fail(detail, code=2)
+
+    if as_json:
+        _print_json({"count": len(findings), "findings": [f.to_public_dict() for f in findings]})
+        raise typer.Exit(1 if findings else 0)
+
+    if not findings:
+        console.print("[green]No secrets found.[/green]")
+        raise typer.Exit(0)
+
+    table = Table(title="Leaked Secrets Found")
+    table.add_column("Handle", style="bold")
+    table.add_column("Provider")
+    table.add_column("File")
+    table.add_column("Line")
+    table.add_column("Fingerprint")
+
+    for f in findings:
+        table.add_row(
+            f.handle,
+            escape(f.provider),
+            escape(f.file_path),
+            str(f.line),
+            f.fingerprint[:32] + "...",
+        )
+
+    console.print(table)
+    console.print(f"\n[yellow]{len(findings)} secret(s) found.[/yellow]")
+    raise typer.Exit(1)
+
+
+@app.command(epilog=_SWEEP_EXIT_CODES)
+def sweep(
+    path: str = typer.Argument(".", help="Repository path to sweep"),
+    vault: str = typer.Option("local", "--vault", help="Vault backend: local, 1password, aws"),
+    model: Optional[str] = typer.Option(None, "--model", help="LLM model ID"),
+    provider: Optional[str] = typer.Option(None, "--provider", help="LLM provider"),
+    base_url: Optional[str] = typer.Option(None, "--base-url", help="Custom LLM base URL"),
+    no_llm: bool = typer.Option(False, "--no-llm", help="Deterministic mode without LLM"),
+    key_id: str = typer.Option("local-dev-key", "--key-id", help="Key ID for receipt signing"),
+    private_key: Optional[str] = typer.Option(
+        None, "--private-key", help="Path to Ed25519 private key PEM"
+    ),
+    no_verify: bool = typer.Option(False, "--no-verify", help="Skip the Deterministic Check"),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Skip interactive prompts"),
+) -> None:
+    """Rewrite leaked secrets, store them in a vault, check the old keys, sign a receipt."""
+    from ashline.engine import (
+        VAULT_NAMES,
+        Scan,
+        Sweep,
+        get_vault,
+        load_signing_key,
+        safe_detail,
+    )
+    from ashline.exa_docs import get_console_url, lookup_revocation_docs_sync
+    from ashline.llm import LLMClient
+    from ashline.receipt import HISTORY_NOTE
+
+    if vault not in VAULT_NAMES:
+        _fail(f"Unknown vault: {vault}. Use local, 1password, or aws.", code=2)
+
+    try:
+        scanned = Scan(path)
+    except (RuntimeError, OSError, ValueError) as e:
+        _fail(str(e) if isinstance(e, RuntimeError) else f"Scan failed: {type(e).__name__}", code=2)
+    findings = scanned.findings
+
+    if not findings:
+        console.print("[green]No secrets found. Nothing to sweep.[/green]")
+        raise typer.Exit(0)
+
+    console.print(f"[yellow]Found {len(findings)} secret(s). Starting sweep...[/yellow]")
+
+    # Anything that can fail on configuration happens before files are touched.
+    try:
+        pk_pem = load_signing_key(private_key, lambda m: console.print(f"[dim]{escape(m)}[/dim]"))
+    except RuntimeError as exc:
+        _fail(str(exc), code=2)
+    try:
+        job = Sweep(scanned, get_vault(vault, scanned.root))
+    except Exception as exc:
+        known = isinstance(exc, RuntimeError)
+        _fail(str(exc) if known else f"Vault error: {type(exc).__name__}", code=2)
+
+    for f in findings:
+        if f.handle not in job.in_tree:
+            console.print(f"  {f.handle}: only in git history, no file to rewrite")
+
+    if not no_llm and job.rewritable:
+        try:
+            with LLMClient(
+                provider=provider, model=model, base_url=base_url, leak_guard=job.guard
+            ) as client:
+                job.ask_model(client)
+        except Exception as exc:
+            console.print(f"[red]LLM error:[/red] {escape(safe_detail(exc))}")
+            console.print("[yellow]Falling back to deterministic mode.[/yellow]")
+
+    # Vault first: if storing fails, the code still works and nothing is lost.
+    try:
+        job.assign()
+        job.store()
+    except Exception as exc:
+        _fail(f"Vault error, no code was changed: {safe_detail(exc)}", code=2)
+
+    for f in job.apply(job.rewrites()):
+        console.print(f"[red]  {f.handle}: still present in {escape(f.file_path)}[/red]")
+    if job.vault_file_is_committed:
+        console.print(
+            "[yellow]  .env is committed to git. It is also the local vault, so it was not "
+            "rewritten; untrack it with: git rm --cached .env[/yellow]"
+        )
+
+    stored = {f.handle for f in job.rewritable}
+    console.print("\n[bold]Rotation instructions:[/bold]")
+    for f in findings:
+        where = f"  {f.handle} ({escape(f.provider)})"
+        url = get_console_url(f.provider)
+        if url:
+            console.print(f"{where}: Revoke at {url}")
+        else:
+            try:
+                exa_result = lookup_revocation_docs_sync(f.provider)
+            except ValueError:
+                exa_result = None
+            if exa_result:
+                console.print(f"{where}: See {escape(f'{exa_result.title} - {exa_result.url}')}")
+            else:
+                console.print(f"{where}: Revoke the old key in your provider console")
+        if f.handle in stored:
+            console.print(
+                f"    Old value stored as {job.env_vars[f.handle]} in {job.vault.name}; "
+                "replace it with the new key"
+            )
+    console.print(f"[dim]  {HISTORY_NOTE}[/dim]")
+
+    if not no_verify and not yes and sys.stdin.isatty():
+        console.print("\n[bold]Press Enter after rotating your keys to verify...[/bold]")
+        input()
+
+    results: dict[str, VerifyResult] = {}
+    if not no_verify:
+        console.print("\n[bold]Deterministic Check:[/bold]")
+        http_client = httpx.Client(timeout=15.0)
+        try:
+            results = job.check(http_client, on_result=_print_check)
+        finally:
+            http_client.close()
+
+    job.write_receipt(results, pk_pem, key_id)
+    out_dir = scanned.root / ".ashline"
+    console.print(f"\n[green]Receipt written to {escape(str(out_dir / 'receipt.json'))}[/green]")
+    console.print(f"[green]Markdown written to {escape(str(out_dir / 'receipt.md'))}[/green]")
+
+    live = [h for h, r in results.items() if r.old_key_status == "live"]
+    unproven = [
+        f.handle
+        for f in findings
+        if f.handle not in results or results[f.handle].old_key_status == "unknown"
+    ]
+    if unproven:
+        console.print(f"[yellow]Not proven revoked: {', '.join(unproven)}[/yellow]")
+    if live:
+        console.print(f"[red]Unrevoked Key: {', '.join(live)} (Old Key Still Live)[/red]")
+        raise typer.Exit(1)
+
+
+def _print_check(finding: Finding, result: VerifyResult | None) -> None:
+    from ashline.receipt import UNKNOWN_NOTE
+
+    if result is None:
+        console.print(
+            f"  {finding.handle}: old_key=[yellow]unknown[/yellow] "
+            "(needs both the AWS access key ID and secret)"
+        )
+        return
+    status = result.old_key_status
+    color = {"revoked": "green", "live": "red"}.get(status, "yellow")
+    note = " Old Key Still Live" if status == "live" else ""
+    console.print(
+        f"  {finding.handle}: old_key=[{color}]{status}[/{color}] ({result.old_http_code}){note}"
+    )
+    if status == "unknown" and result.old_http_code == 403:
+        console.print(f"    [yellow]{UNKNOWN_NOTE}[/yellow]")
+
+
+@app.command(epilog=_VERIFY_EXIT_CODES)
+def verify(
+    receipt_path: str = typer.Option(
+        ".ashline/receipt.json", "--receipt", help="Path to receipt JSON"
+    ),
+    pubkey: Optional[str] = typer.Option(None, "--pubkey", help="Path to Ed25519 public key PEM"),
+    fail_on_unverified: bool = typer.Option(
+        False,
+        "--fail-on-unverified",
+        help="Also fail if a finding is not fully verified, e.g. its new key is not live",
+    ),
+    report: Optional[str] = typer.Option(
+        None, "--report", help="Write a Markdown verification report to this path"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Print redacted JSON on stdout"),
+) -> None:
+    """Verify a signed receipt."""
+    from ashline.receipt import evaluate_receipt, public_view, render_report
+
+    pub_path = Path(pubkey) if pubkey else Path.home() / ".config" / "ashline" / "ashline.pub"
+    receipt, signature, errors = evaluate_receipt(
+        receipt_path, pub_path, fail_on_unverified, "" if pubkey else " (pass --pubkey)"
+    )
+
+    if report:
+        Path(report).write_text(render_report(receipt, signature, errors), encoding="utf-8")
+
+    if as_json:
+        _print_json(
+            {
+                "verified": not errors,
+                "signature": signature,
+                "errors": errors,
+                # Contents are unauthenticated unless the signature is valid.
+                "receipt": public_view(receipt) if receipt and signature == "valid" else None,
+            }
+        )
+        raise typer.Exit(1 if errors else 0)
+
+    if errors or receipt is None:
+        console.print("[red]Receipt verification: FAIL[/red]")
+        console.print(f"  Signature: {signature}")
+        for err in errors:
+            console.print(f"  [red]- {escape(err)}[/red]", soft_wrap=True)
+        raise typer.Exit(1)
+
+    console.print("[green]Receipt verification: PASS[/green]")
+    console.print(f"  Signature: {signature}")
+    console.print(f"  Receipt ID: {escape(str(receipt.get('receipt_id')))}")
+    console.print(f"  Leak Guard blocked requests: {receipt.get('wire_secrets_sent')}")
+    console.print(f"  Findings: {len(receipt['findings'])} (all old keys revoked)")
+
+
+@app.command()
+def ui(
+    path: str = typer.Argument(".", help="Repository path to open"),
+    port: Optional[int] = typer.Option(
+        None,
+        "--port",
+        min=1,
+        max=65535,
+        help="Port on 127.0.0.1. Without it, 4319 is used, or a free port if 4319 is busy.",
+    ),
+    no_open: bool = typer.Option(False, "--no-open", help="Do not open a browser"),
+    vault: str = typer.Option("local", "--vault", help="Vault backend: local, 1password, aws"),
+) -> None:
+    """Open the local web UI. It listens on 127.0.0.1 only."""
+    import webbrowser
+
+    from ashline.engine import VAULT_NAMES
+    from ashline.ui import Session, create_server
+
+    if vault not in VAULT_NAMES:
+        _fail(f"Unknown vault: {vault}. Use local, 1password, or aws.", code=2)
+    console.print("[dim]Scanning...[/dim]")
+    try:
+        session = Session(path, vault=vault)
+    except (RuntimeError, OSError, ValueError) as e:
+        _fail(str(e) if isinstance(e, RuntimeError) else f"Scan failed: {type(e).__name__}", code=2)
+    try:
+        server = create_server(session, port)
+    except OSError as e:
+        _fail(f"Cannot listen on 127.0.0.1:{port or 4319} ({e.strerror}).", code=2)
+
+    if port is None and server.server_port != 4319:
+        console.print("[yellow]Port 4319 is busy, using a free port instead.[/yellow]")
+    console.print(f"Ashline UI: {server.url}", soft_wrap=True)
+    console.print("[dim]Only reachable from this computer. Press Ctrl+C to stop.[/dim]")
+    if not no_open:
+        webbrowser.open(server.url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+@app.command()
+def keygen(
+    out_dir: str = typer.Option(
+        str(Path.home() / ".config" / "ashline"),
+        "--out-dir",
+        help="Output directory for keypair",
+    ),
+    key_id: str = typer.Option("local-dev-key", "--key-id", help="Key identifier"),
+    force: bool = typer.Option(False, "--force", help="Replace an existing keypair"),
+) -> None:
+    """Generate an Ed25519 keypair for receipt signing."""
+    from ashline.engine import write_private_key
+    from ashline.receipt import generate_keypair
+
+    out = Path(out_dir)
+    priv_path = out / "ashline.pem"
+    pub_path = out / "ashline.pub"
+    if not force and (priv_path.exists() or pub_path.exists()):
+        _fail(
+            f"A keypair already exists in {out}. Replacing it makes earlier receipts "
+            "unverifiable; use --force to do so."
+        )
+
+    private_pem, public_pem = generate_keypair()
+    write_private_key(priv_path, private_pem)
+    pub_path.write_bytes(public_pem)
+
+    console.print(f"[green]Keypair generated (key_id: {escape(key_id)})[/green]")
+    console.print(f"  Public key: {escape(str(pub_path))}")
+    console.print("[dim]  Private key stored securely (contents not displayed)[/dim]")
+
+
+@app.callback(invoke_without_command=True)
+def main(
+    ctx: typer.Context,
+    version: bool = typer.Option(False, "--version", help="Show version"),
+) -> None:
+    """Ashline: check that leaked secrets are actually revoked."""
+    if version:
+        console.print(f"ashline {__version__}")
+        raise typer.Exit(0)
+    if ctx.invoked_subcommand is None:
+        console.print(ctx.get_help())

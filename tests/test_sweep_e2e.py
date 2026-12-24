@@ -1,0 +1,464 @@
+"""End-to-end sweeps against real gitleaks; only provider and LLM HTTP is mocked."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import httpx
+import pytest
+import respx
+from typer.testing import CliRunner, Result
+
+from ashline.cli import _get_repo_name, app
+from ashline.receipt import (
+    create_receipt,
+    generate_keypair,
+)
+
+runner = CliRunner()
+
+GH = "ghp_Zk9QmT7vLw2RtY8sDfG1hJ4aB3xC5nE6pU0o"
+GH2 = "ghp_Rb4WcX8yNd1KeS6uMf3HgV9jPz7LqA2tI5vO"
+AKID = "AKIAQ3EGRZ7WT5XKN2VB"
+AWS_SECRET = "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"
+GITHUB_API = "https://api.github.com/user"
+
+needs_gitleaks = pytest.mark.skipif(
+    shutil.which("gitleaks") is None, reason="gitleaks not installed"
+)
+
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(repo), *args], capture_output=True, check=True)
+
+
+def _commit(repo: Path) -> None:
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "x")
+
+
+@pytest.fixture
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    for var in ("ASHLINE_PROVIDER", "ASHLINE_BASE_URL", "ASHLINE_MODEL", "EXA_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    path = tmp_path / "repo"
+    path.mkdir()
+    _git(path, "init")
+    _git(path, "config", "user.email", "t@example.com")
+    _git(path, "config", "user.name", "T")
+    return path
+
+
+def _sweep(repo: Path, *args: str) -> Result:
+    result = runner.invoke(app, ["sweep", str(repo), "--yes", *args])
+    for secret in (GH, GH2, AKID, AWS_SECRET):
+        assert secret not in result.output
+    return result
+
+
+def _receipt(repo: Path) -> dict:
+    text = (repo / ".ashline" / "receipt.json").read_text()
+    markdown = (repo / ".ashline" / "receipt.md").read_text()
+    for secret in (GH, GH2, AKID, AWS_SECRET):
+        assert secret not in text + markdown
+    return json.loads(text)
+
+
+@needs_gitleaks
+class TestScanFailuresAreNotCleanResults:
+    def test_missing_path(self, tmp_path: Path) -> None:
+        result = runner.invoke(app, ["scan", str(tmp_path / "nope")])
+        assert result.exit_code == 2 and "No secrets" not in result.output
+
+    def test_not_a_git_repo(self, tmp_path: Path) -> None:
+        (tmp_path / "a.py").write_text(f'k = "{GH}"\n')
+        result = runner.invoke(app, ["scan", str(tmp_path)])
+        assert result.exit_code == 2 and "No secrets" not in result.output
+
+    def test_bad_commit_range(self, repo: Path) -> None:
+        (repo / "a.py").write_text("x = 1\n")
+        _commit(repo)
+        result = runner.invoke(app, ["scan", str(repo), "--log-opts", "no-such-ref"])
+        assert result.exit_code == 2 and "No secrets" not in result.output
+
+
+@needs_gitleaks
+class TestSweep:
+    def test_deleted_file_is_reported_and_verified(self, repo: Path) -> None:
+        (repo / "a.py").write_text(f'k = "{GH}"\n')
+        _commit(repo)
+        (repo / "a.py").unlink()
+        _commit(repo)
+        with respx.mock:
+            respx.get(GITHUB_API).mock(return_value=httpx.Response(401))
+            result = _sweep(repo, "--no-llm")
+        assert result.exit_code == 0, result.output
+        assert "only in git history" in result.output
+        assert [f["old_key_status"] for f in _receipt(repo)["findings"]] == ["revoked"]
+        assert not (repo / ".env").exists()
+
+    def test_rerun_keeps_rotated_key_and_checks_it(self, repo: Path) -> None:
+        (repo / "a.py").write_text(f'k = "{GH}"\n')
+        _commit(repo)
+        assert _sweep(repo, "--no-llm", "--no-verify").exit_code == 0
+        assert GH in (repo / ".env").read_text()
+        (repo / ".env").write_text(f'GITHUB_TOKEN="{GH2}"\n')
+
+        def github(request: httpx.Request) -> httpx.Response:
+            live = request.headers["authorization"] == f"token {GH2}"
+            return httpx.Response(200 if live else 401)
+
+        with respx.mock:
+            respx.get(GITHUB_API).mock(side_effect=github)
+            assert _sweep(repo, "--no-llm").exit_code == 0
+        assert (repo / ".env").read_text() == f'GITHUB_TOKEN="{GH2}"\n'
+        finding = _receipt(repo)["findings"][0]
+        assert (finding["old_key_status"], finding["new_key_status"]) == ("revoked", "live")
+
+    def test_unrelated_vault_entry_is_not_overwritten(self, repo: Path) -> None:
+        (repo / "a.py").write_text(f'k = "{GH}"\n')
+        _commit(repo)
+        (repo / ".env").write_text("GITHUB_TOKEN=something_else\n")
+        assert _sweep(repo, "--no-llm", "--no-verify").exit_code == 0
+        env = (repo / ".env").read_text()
+        assert env == f"GITHUB_TOKEN=something_else\nGITHUB_TOKEN_2={GH}\n"
+        assert 'os.environ["GITHUB_TOKEN_2"]' in (repo / "a.py").read_text()
+
+    def test_committed_dotenv_keeps_its_value(self, repo: Path) -> None:
+        (repo / ".env").write_text(f"GH={GH}\n")
+        _commit(repo)
+        result = _sweep(repo, "--no-llm", "--no-verify")
+        assert result.exit_code == 0 and "git rm --cached .env" in result.output
+        assert (repo / ".env").read_text() == f"GH={GH}\n"
+        assert _receipt(repo)["findings"][0]["env_var"] == "GH"
+
+    def test_subdirectory_path(self, repo: Path) -> None:
+        (repo / "sub").mkdir()
+        (repo / "sub" / "a.py").write_text(f'k = "{GH}"\n')
+        _commit(repo)
+        assert _sweep(repo / "sub", "--no-llm", "--no-verify").exit_code == 0
+        assert GH not in (repo / "sub" / "a.py").read_text()
+        assert (repo / ".env").exists() and not (repo / "sub" / ".env").exists()
+
+    def test_aws_pair_verified_together(self, repo: Path) -> None:
+        (repo / "a.py").write_text(
+            f'aws_access_key_id = "{AKID}"\naws_secret_access_key = "{AWS_SECRET}"\n'
+        )
+        _commit(repo)
+        with respx.mock:
+            sts = respx.post("https://sts.amazonaws.com/").mock(
+                return_value=httpx.Response(403, text="InvalidClientTokenId")
+            )
+            result = _sweep(repo, "--no-llm")
+        assert result.exit_code == 0, result.output
+        assert all(AKID in c.request.headers["authorization"] for c in sts.calls)
+        findings = _receipt(repo)["findings"]
+        assert [(f["env_var"], f["old_key_status"]) for f in findings] == [
+            ("AWS_ACCESS_KEY_ID", "revoked"),
+            ("AWS_SECRET_ACCESS_KEY", "revoked"),
+        ]
+
+    def test_lone_aws_key_id_is_unknown(self, repo: Path) -> None:
+        (repo / "a.py").write_text(f'key = "{AKID}"\n')
+        _commit(repo)
+        with respx.mock:
+            result = _sweep(repo, "--no-llm")
+        assert result.exit_code == 0, result.output
+        assert _receipt(repo)["findings"][0]["old_key_status"] == "unknown"
+
+    @pytest.mark.parametrize(
+        "args",
+        [["--private-key", "/nonexistent.pem"], ["--vault", "bogus"], ["--vault", "1password"]],
+    )
+    def test_setup_failures_leave_code_untouched(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch, args: list[str]
+    ) -> None:
+        source = f'k = "{GH}"\n'
+        (repo / "a.py").write_text(source)
+        _commit(repo)
+        monkeypatch.setattr(
+            "ashline.vaults.onepassword._run_op",
+            lambda a, stdin=None: subprocess.CompletedProcess(a, 1, b"", b"not signed in"),
+        )
+        result = _sweep(repo, "--no-llm", "--no-verify", *args)
+        assert result.exit_code == 2
+        assert isinstance(result.exception, SystemExit)
+        assert (repo / "a.py").read_text() == source
+
+    def test_vault_that_stores_wrong_value_aborts(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        source = f'k = "{GH}"\n'
+        (repo / "a.py").write_text(source)
+        _commit(repo)
+
+        def op(args: list[str], stdin: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
+            missing = args[:2] == ["item", "get"]
+            return subprocess.CompletedProcess(args, int(missing), b"-\n", b"")
+
+        monkeypatch.setattr("ashline.vaults.onepassword._run_op", op)
+        result = _sweep(repo, "--no-llm", "--no-verify", "--vault", "1password")
+        assert result.exit_code == 2 and "no code was changed" in result.output
+        assert (repo / "a.py").read_text() == source
+
+    def test_missing_public_key_does_not_replace_private_key(self, repo: Path) -> None:
+        (repo / "a.py").write_text(f'k = "{GH}"\n')
+        _commit(repo)
+        config = Path.home() / ".config" / "ashline"
+        config.mkdir(parents=True)
+        priv, pub = generate_keypair()
+        (config / "ashline.pem").write_bytes(priv)
+        assert _sweep(repo, "--no-llm", "--no-verify").exit_code == 0
+        assert (config / "ashline.pem").read_bytes() == priv
+        assert (config / "ashline.pub").read_bytes() == pub
+
+
+@needs_gitleaks
+class TestSweepWithLLM:
+    URL = "http://llm.test/v1"
+
+    def _reply(self, edits: list[dict]) -> httpx.Response:
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(edits)}}]})
+
+    def test_llm_sees_code_but_no_secrets(self, repo: Path) -> None:
+        (repo / "a.py").write_text(f'k = "{GH}"\nheader = "Bearer {GH2}"\n')
+        _commit(repo)
+        snippet = 'os.environ["TOKEN"]'
+        edits = [
+            {"handle": h, "env_var": "TOKEN", "snippet": snippet} for h in ("SEC-001", "SEC-002")
+        ]
+        with respx.mock:
+            llm = respx.post(f"{self.URL}/chat/completions").mock(return_value=self._reply(edits))
+            result = _sweep(repo, "--no-verify", "--base-url", self.URL)
+        assert result.exit_code == 0, result.output
+        sent = llm.calls[0].request.content.decode()
+        assert "header = " in sent and "SEC-002" in sent
+        assert GH not in sent and GH2 not in sent and str(repo) not in sent
+        # Both secrets were given the same name; neither may be lost.
+        env = (repo / ".env").read_text()
+        assert f"TOKEN={GH}\n" in env and f"TOKEN_2={GH2}\n" in env
+        code = (repo / "a.py").read_text()
+        assert GH not in code and GH2 not in code and "TOKEN_2" in code
+        assert _receipt(repo)["wire_secrets_sent"] == 0
+
+    def test_llm_failure_falls_back(self, repo: Path) -> None:
+        (repo / "a.py").write_text(f'k = "{GH}"\n')
+        _commit(repo)
+        with respx.mock:
+            respx.post(f"{self.URL}/chat/completions").mock(return_value=httpx.Response(500))
+            result = _sweep(repo, "--no-verify", "--base-url", self.URL)
+        assert result.exit_code == 0 and "HTTP 500" in result.output
+        assert (repo / "a.py").read_text() == 'import os\n\nk = os.environ["GITHUB_TOKEN"]\n'
+
+
+def _signed(tmp_path: Path, **finding: object) -> tuple[Path, Path]:
+    priv, pub = generate_keypair()
+    entry = {
+        "handle": "SEC-001", "provider": "github", "env_var": "GITHUB_TOKEN",
+        "old_key_status": "revoked", "old_http_code": 401,
+        "new_key_status": "unknown", "agent_claim_verified": True, **finding,
+    }
+    receipt = create_receipt("o/r", "abc1234", "leak", 0, [entry], priv, "k")
+    (tmp_path / "r.json").write_text(json.dumps(receipt))
+    (tmp_path / "k.pub").write_bytes(pub)
+    return tmp_path / "r.json", tmp_path / "k.pub"
+
+
+class TestVerifyCommand:
+    def _run(self, tmp_path: Path, receipt: Path, pub: Path, *args: str) -> tuple[Result, str]:
+        report = tmp_path / "report.md"
+        result = runner.invoke(
+            app,
+            ["verify", "--receipt", str(receipt), "--pubkey", str(pub), "--report", str(report)]
+            + list(args),
+        )
+        assert result.exception is None or isinstance(result.exception, SystemExit)
+        return result, report.read_text()
+
+    def test_live_key_with_valid_signature_is_labelled_accurately(self, tmp_path: Path) -> None:
+        receipt, pub = _signed(tmp_path, old_key_status="live", old_http_code=200)
+        result, report = self._run(tmp_path, receipt, pub)
+        assert result.exit_code == 1
+        assert "**Signature: valid**" in report and "**Verification: FAIL**" in report
+        assert "live (200)" in report and "PASS" not in report
+
+    def test_tampered_receipt_contents_are_not_shown(self, tmp_path: Path) -> None:
+        receipt, pub = _signed(tmp_path)
+        receipt.write_text(receipt.read_text().replace("o/r", "evil/evil"))
+        result, report = self._run(tmp_path, receipt, pub)
+        assert result.exit_code == 1
+        assert "**Signature: invalid**" in report and "**Verification: FAIL**" in report
+        assert "evil" not in report and "PASS" not in report
+
+    def test_pass(self, tmp_path: Path) -> None:
+        result, report = self._run(tmp_path, *_signed(tmp_path))
+        assert result.exit_code == 0
+        assert "**Signature: valid**" in report and "**Verification: PASS**" in report
+
+    @pytest.mark.parametrize("content", [b"{bad", b"[]", b"null", b"\xff\xfe", b""])
+    def test_malformed_receipt(self, tmp_path: Path, content: bytes) -> None:
+        receipt, pub = _signed(tmp_path)
+        receipt.write_bytes(content)
+        result, report = self._run(tmp_path, receipt, pub)
+        assert result.exit_code == 1 and "not a valid JSON object" in result.output
+        assert "**Signature: not checked**" in report
+
+    def test_missing_files(self, tmp_path: Path) -> None:
+        receipt, pub = _signed(tmp_path)
+        result, report = self._run(tmp_path, tmp_path / "none.json", pub)
+        assert result.exit_code == 1 and "Receipt not found" in report
+        result, report = self._run(tmp_path, receipt, tmp_path / "none.pub")
+        assert result.exit_code == 1 and "Public key not found" in report
+
+    def test_fail_on_unverified_requires_live_replacement(self, tmp_path: Path) -> None:
+        receipt, pub = _signed(tmp_path, new_key_status="revoked", agent_claim_verified=False)
+        assert self._run(tmp_path, receipt, pub)[0].exit_code == 0
+        assert self._run(tmp_path, receipt, pub, "--fail-on-unverified")[0].exit_code == 1
+
+    def test_markup_in_receipt_does_not_crash(self, tmp_path: Path) -> None:
+        receipt, pub = _signed(tmp_path, handle="[/red]", old_key_status="live")
+        result, _report = self._run(tmp_path, receipt, pub)
+        assert result.exit_code == 1 and "[/red]" in result.output
+
+
+def test_keygen_refuses_to_overwrite(tmp_path: Path) -> None:
+    args = ["keygen", "--out-dir", str(tmp_path)]
+    assert runner.invoke(app, args).exit_code == 0
+    before = (tmp_path / "ashline.pem").read_bytes()
+    assert (tmp_path / "ashline.pem").stat().st_mode & 0o777 == 0o600
+    result = runner.invoke(app, args)
+    assert result.exit_code == 1 and "--force" in result.output
+    assert (tmp_path / "ashline.pem").read_bytes() == before
+    assert runner.invoke(app, [*args, "--force"]).exit_code == 0
+    assert (tmp_path / "ashline.pem").read_bytes() != before
+
+
+def test_tracebacks_never_show_locals() -> None:
+    assert app.pretty_exceptions_show_locals is False
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://github.com/org/repo.git", "org/repo"),
+        ("git@github.com:org/repo.git", "org/repo"),
+        ("https://user:hunter2@host.test/org/repo", "org/repo"),
+        ("https://hunter2@host.test/repo.git", "repo"),
+        ("ssh://git@host.test:22/org/repo", "org/repo"),
+    ],
+)
+def test_repo_name_never_contains_credentials(repo: Path, url: str, expected: str) -> None:
+    _git(repo, "remote", "add", "origin", url)
+    assert _get_repo_name(str(repo)) == expected
+
+
+def test_action_scripts_do_not_interpolate_expressions() -> None:
+    """Expressions pasted into a script body would let input values run as code."""
+    lines = (Path(__file__).parent.parent / "action.yml").read_text().splitlines()
+    block_indent: int | None = None
+    checked = 0
+    for line in lines:
+        indent = len(line) - len(line.lstrip())
+        if block_indent is not None and line.strip() and indent <= block_indent:
+            block_indent = None
+        if block_indent is not None:
+            checked += 1
+            assert "${{" not in line, line
+        elif line.strip().startswith(("run:", "script:")):
+            assert "${{" not in line, line
+            block_indent = indent
+    assert checked > 20
+
+
+@needs_gitleaks
+class TestExitCodesAndJson:
+    @pytest.fixture
+    def leaky(self, repo: Path) -> Path:
+        (repo / "a.py").write_text(f'k = "{GH}"\n')
+        _commit(repo)
+        return repo
+
+    def test_scan_exit_codes(self, leaky: Path, tmp_path: Path) -> None:
+        assert runner.invoke(app, ["scan", str(leaky)]).exit_code == 1
+        clean = tmp_path / "clean"
+        clean.mkdir()
+        _git(clean, "init")
+        _git(clean, "-c", "user.name=T", "-c", "user.email=t@e.c", "commit", "--allow-empty",
+             "-m", "x")
+        result = runner.invoke(app, ["scan", str(clean)])
+        assert result.exit_code == 0 and "No secrets found" in result.output
+        result = runner.invoke(app, ["scan", str(clean), "--json"])
+        assert result.exit_code == 0 and json.loads(result.stdout) == {"count": 0, "findings": []}
+
+    def test_scan_json(self, leaky: Path) -> None:
+        result = runner.invoke(app, ["scan", str(leaky), "--json"])
+        assert result.exit_code == 1 and GH not in result.output
+        data = json.loads(result.stdout)
+        finding = data["findings"][0]
+        assert data["count"] == 1
+        assert set(finding) == {"handle", "provider", "file_path", "line", "fingerprint"}
+        assert (finding["handle"], finding["file_path"], finding["line"]) == ("SEC-001", "a.py", 1)
+
+    def test_scan_json_error(self, tmp_path: Path) -> None:
+        result = runner.invoke(app, ["scan", str(tmp_path / "nope"), "--json"])
+        assert result.exit_code == 2 and "Not a directory" in json.loads(result.stdout)["error"]
+
+    @pytest.mark.parametrize(
+        ("http_code", "exit_code", "text"),
+        [(401, 0, "revoked"), (200, 1, "Old Key Still Live"), (403, 0, "HTTP 403 can mean"),
+         (500, 0, "Not proven revoked: SEC-001")],
+    )
+    def test_sweep(self, leaky: Path, http_code: int, exit_code: int, text: str) -> None:
+        with respx.mock:
+            respx.get(GITHUB_API).mock(return_value=httpx.Response(http_code))
+            result = _sweep(leaky, "--no-llm")
+        assert result.exit_code == exit_code, result.output
+        assert text in " ".join(result.output.split())
+        assert "git history" in result.output
+        # Only a proven revocation verifies.
+        verified = runner.invoke(app, ["verify", "--receipt", f"{leaky}/.ashline/receipt.json"])
+        assert verified.exit_code == (0 if http_code == 401 else 1)
+
+    def test_sweep_invalid_path(self, tmp_path: Path) -> None:
+        assert _sweep(tmp_path / "nope").exit_code == 2
+
+    def test_help_documents_exit_codes(self) -> None:
+        for command in ("scan", "sweep", "verify"):
+            assert "Exit codes" in runner.invoke(app, [command, "--help"]).output
+
+
+class TestVerifyJson:
+    def _run(self, receipt: Path, pub: Path) -> tuple[int, dict]:
+        args = ["verify", "--receipt", str(receipt), "--pubkey", str(pub), "--json"]
+        result = runner.invoke(app, args)
+        assert GH not in result.output
+        return result.exit_code, json.loads(result.stdout)
+
+    def test_pass(self, tmp_path: Path) -> None:
+        code, data = self._run(*_signed(tmp_path))
+        assert code == 0 and data["verified"] is True and data["signature"] == "valid"
+        assert data["receipt"]["findings"][0]["old_key_status"] == "revoked"
+
+    def test_unexpected_fields_are_dropped(self, tmp_path: Path) -> None:
+        code, data = self._run(*_signed(tmp_path, raw_value=GH))
+        assert code == 0 and "raw_value" not in data["receipt"]["findings"][0]
+
+    def test_unrevoked(self, tmp_path: Path) -> None:
+        code, data = self._run(*_signed(tmp_path, old_key_status="live", old_http_code=200))
+        assert code == 1 and data["verified"] is False and data["errors"]
+
+    def test_tampered_contents_are_withheld(self, tmp_path: Path) -> None:
+        receipt, pub = _signed(tmp_path)
+        receipt.write_text(receipt.read_text().replace("o/r", GH))
+        code, data = self._run(receipt, pub)
+        assert code == 1 and data["receipt"] is None and data["signature"] == "invalid"
+
+    def test_missing(self, tmp_path: Path) -> None:
+        code, data = self._run(tmp_path / "none.json", tmp_path / "none.pub")
+        assert code == 1 and data["errors"]
