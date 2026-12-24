@@ -1,0 +1,37 @@
+from __future__ import annotations
+
+import httpx
+
+from ashline.verifiers.base import BaseVerifier, _register
+
+_DEAD_TOKEN_ERRORS = frozenset(
+    {"invalid_auth", "token_revoked", "token_expired", "account_inactive"}
+)
+
+
+@_register
+class SlackVerifier(BaseVerifier):
+    provider = "slack"
+
+    @classmethod
+    def _check_key(cls, key: str, client: httpx.Client) -> tuple[str, int | None]:
+        if not key.startswith("xox"):
+            # Webhook URLs and app-level tokens cannot be checked with auth.test.
+            return ("unknown", None)
+        resp = client.post(
+            "https://slack.com/api/auth.test",
+            headers={
+                "Authorization": f"Bearer {key}",
+                "Content-Type": "application/x-www-form-urlencoded",
+            },
+            content="",
+        )
+        if resp.status_code != 200:
+            return ("unknown", resp.status_code)
+
+        data = resp.json()
+        if data.get("ok") is True:
+            return ("live", 200)
+        if data.get("error") in _DEAD_TOKEN_ERRORS:
+            return ("revoked", 200)
+        return ("unknown", 200)

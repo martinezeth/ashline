@@ -1,0 +1,360 @@
+from __future__ import annotations
+
+import json
+
+import httpx
+import pytest
+import respx
+
+from ashline.llm import LLMClient, LLMError, PatchEdit, _parse_patch_edits
+from ashline.wire import LeakGuard, WireLeakError
+
+PATCH_JSON = '[{"handle": "SEC-001", "env_var": "API_KEY", "snippet": "os.environ[\\"API_KEY\\"]"}]'
+
+MOCK_OPENAI_RESPONSE = {
+    "choices": [{"message": {"content": PATCH_JSON}}]
+}
+
+MOCK_ANTHROPIC_RESPONSE = {
+    "content": [{"type": "text", "text": PATCH_JSON}]
+}
+
+MOCK_GEMINI_RESPONSE = {
+    "candidates": [{"content": {"parts": [{"text": PATCH_JSON}]}}]
+}
+
+
+def _clear_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for var in (
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "XAI_API_KEY",
+        "ASHLINE_BASE_URL",
+        "ASHLINE_PROVIDER",
+        "ASHLINE_MODEL",
+        "ASHLINE_API_KEY",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+
+class TestOpenAI:
+    @respx.mock
+    def test_openai_request(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _clear_env(monkeypatch)
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-test-key")
+        route = respx.post("https://api.openai.com/v1/chat/completions").mock(
+            return_value=httpx.Response(200, json=MOCK_OPENAI_RESPONSE)
+        )
+        with LLMClient(provider="openai") as client:
+            edits = client.get_patch_edits("SEC-001 found in code")
+
+        assert route.called
+        req = route.calls[0].request
+        body = json.loads(req.content)
+        assert body["model"] == "gpt-4.1"
+        assert len(body["messages"]) == 2
+        assert body["messages"][1]["content"] == "SEC-001 found in code"
+        assert req.headers["authorization"] == "Bearer sk-test-key"
+
+        assert len(edits) == 1
+        assert edits[0].handle == "SEC-001"
+        assert edits[0].env_var == "API_KEY"
+
+    def test_openai_leak_guard_blocks(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _clear_env(monkeypatch)
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-test-key")
+        wg = LeakGuard()
+        wg.register("REAL_SECRET_VALUE_123")
+        with LLMClient(provider="openai", leak_guard=wg) as client:
+            with pytest.raises(WireLeakError):
+                client.get_patch_edits("Here is the value REAL_SECRET_VALUE_123 in my code")
+        assert wg.wire_secrets_sent == 1
+
+
+class TestAnthropic:
+    @respx.mock
+    def test_anthropic_request(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _clear_env(monkeypatch)
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+        route = respx.post("https://api.anthropic.com/v1/messages").mock(
+            return_value=httpx.Response(200, json=MOCK_ANTHROPIC_RESPONSE)
+        )
+        with LLMClient(provider="anthropic") as client:
+            edits = client.get_patch_edits("SEC-001 found in code")
+
+        assert route.called
+        req = route.calls[0].request
+        assert req.headers["x-api-key"] == "sk-ant-test"
+        assert req.headers["anthropic-version"] == "2023-06-01"
+        body = json.loads(req.content)
+        assert body["model"] == "claude-sonnet-5-5"
+        assert body["max_tokens"] == 4096
+        assert body["messages"][0]["role"] == "user"
+
+        assert len(edits) == 1
+        assert edits[0].handle == "SEC-001"
+
+    def test_anthropic_leak_guard_blocks(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _clear_env(monkeypatch)
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+        wg = LeakGuard()
+        wg.register("REAL_SECRET_VALUE_123")
+        with LLMClient(provider="anthropic", leak_guard=wg) as client:
+            with pytest.raises(WireLeakError):
+                client.get_patch_edits("Code with REAL_SECRET_VALUE_123")
+        assert wg.wire_secrets_sent == 1
+
+
+class TestGemini:
+    @respx.mock
+    def test_gemini_request(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _clear_env(monkeypatch)
+        monkeypatch.setenv("GEMINI_API_KEY", "AIzaSyTest")
+        route = respx.post(
+            url__startswith="https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent"
+        ).mock(return_value=httpx.Response(200, json=MOCK_GEMINI_RESPONSE))
+        with LLMClient(provider="gemini") as client:
+            edits = client.get_patch_edits("SEC-001 found")
+
+        assert route.called
+        req = route.calls[0].request
+        assert req.headers["x-goog-api-key"] == "AIzaSyTest"
+        assert "AIzaSyTest" not in str(req.url)
+        body = json.loads(req.content)
+        assert "contents" in body
+        assert "generationConfig" in body
+
+        assert len(edits) == 1
+        assert edits[0].handle == "SEC-001"
+
+    @respx.mock
+    def test_gemini_google_api_key_fallback(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _clear_env(monkeypatch)
+        monkeypatch.setenv("GOOGLE_API_KEY", "AIzaSyFallback")
+        route = respx.post(
+            url__startswith="https://generativelanguage.googleapis.com/"
+        ).mock(return_value=httpx.Response(200, json=MOCK_GEMINI_RESPONSE))
+        with LLMClient(provider="gemini") as client:
+            edits = client.get_patch_edits("SEC-001")
+
+        assert route.called
+        assert route.calls[0].request.headers["x-goog-api-key"] == "AIzaSyFallback"
+        assert len(edits) == 1
+
+    def test_gemini_leak_guard_blocks(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _clear_env(monkeypatch)
+        monkeypatch.setenv("GEMINI_API_KEY", "AIzaSyTest")
+        wg = LeakGuard()
+        wg.register("REAL_SECRET_VALUE_123")
+        with LLMClient(provider="gemini", leak_guard=wg) as client:
+            with pytest.raises(WireLeakError):
+                client.get_patch_edits("REAL_SECRET_VALUE_123")
+        assert wg.wire_secrets_sent == 1
+
+
+class TestXAI:
+    @respx.mock
+    def test_xai_request(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _clear_env(monkeypatch)
+        monkeypatch.setenv("XAI_API_KEY", "xai-test-key")
+        route = respx.post("https://api.x.ai/v1/chat/completions").mock(
+            return_value=httpx.Response(200, json=MOCK_OPENAI_RESPONSE)
+        )
+        with LLMClient(provider="xai") as client:
+            edits = client.get_patch_edits("SEC-001 found")
+
+        assert route.called
+        req = route.calls[0].request
+        assert req.headers["authorization"] == "Bearer xai-test-key"
+        body = json.loads(req.content)
+        assert body["model"] == "grok-4"
+
+        assert len(edits) == 1
+        assert edits[0].handle == "SEC-001"
+
+    def test_xai_leak_guard_blocks(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _clear_env(monkeypatch)
+        monkeypatch.setenv("XAI_API_KEY", "xai-test-key")
+        wg = LeakGuard()
+        wg.register("REAL_SECRET_VALUE_123")
+        with LLMClient(provider="xai", leak_guard=wg) as client:
+            with pytest.raises(WireLeakError):
+                client.get_patch_edits("REAL_SECRET_VALUE_123")
+        assert wg.wire_secrets_sent == 1
+
+
+class TestCustomLocal:
+    @respx.mock
+    def test_custom_base_url_no_key(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _clear_env(monkeypatch)
+        route = respx.post("http://localhost:11434/v1/chat/completions").mock(
+            return_value=httpx.Response(200, json=MOCK_OPENAI_RESPONSE)
+        )
+        with LLMClient(base_url="http://localhost:11434/v1") as client:
+            assert client.provider == "openai-compatible"
+            edits = client.get_patch_edits("SEC-001")
+
+        assert route.called
+        req = route.calls[0].request
+        assert "authorization" not in req.headers or req.headers.get("authorization") == "Bearer "
+        assert len(edits) == 1
+
+    @respx.mock
+    def test_custom_base_url_with_key(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _clear_env(monkeypatch)
+        monkeypatch.setenv("ASHLINE_API_KEY", "or-key-123")
+        route = respx.post("http://openrouter.test/v1/chat/completions").mock(
+            return_value=httpx.Response(200, json=MOCK_OPENAI_RESPONSE)
+        )
+        with LLMClient(base_url="http://openrouter.test/v1") as client:
+            client.get_patch_edits("SEC-001")
+
+        assert route.called
+        req = route.calls[0].request
+        assert req.headers["authorization"] == "Bearer or-key-123"
+
+    def test_custom_leak_guard_blocks(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _clear_env(monkeypatch)
+        wg = LeakGuard()
+        wg.register("REAL_SECRET_VALUE_123")
+        with LLMClient(base_url="http://localhost:11434/v1", leak_guard=wg) as client:
+            with pytest.raises(WireLeakError):
+                client.get_patch_edits("REAL_SECRET_VALUE_123")
+        assert wg.wire_secrets_sent == 1
+
+
+class TestParsePatchEdits:
+    def test_plain_json(self) -> None:
+        edits = _parse_patch_edits(PATCH_JSON)
+        assert len(edits) == 1
+        assert edits[0].handle == "SEC-001"
+        assert edits[0].env_var == "API_KEY"
+
+    def test_code_fences(self) -> None:
+        raw = '```json\n' + PATCH_JSON + '\n```'
+        edits = _parse_patch_edits(raw)
+        assert len(edits) == 1
+        assert edits[0].handle == "SEC-001"
+
+    def test_surrounding_text(self) -> None:
+        raw = 'Here is the result:\n' + PATCH_JSON + '\nDone.'
+        edits = _parse_patch_edits(raw)
+        assert len(edits) == 1
+
+    def test_multiple_edits(self) -> None:
+        raw = json.dumps([
+            {"handle": "SEC-001", "env_var": "KEY_A", "snippet": "os.environ['KEY_A']"},
+            {"handle": "SEC-002", "env_var": "KEY_B", "snippet": "os.environ['KEY_B']"},
+        ])
+        edits = _parse_patch_edits(raw)
+        assert len(edits) == 2
+        assert edits[0].handle == "SEC-001"
+        assert edits[1].handle == "SEC-002"
+
+    def test_invalid_json_raises(self) -> None:
+        with pytest.raises(json.JSONDecodeError):
+            _parse_patch_edits("this is not json at all")
+
+    def test_to_dict(self) -> None:
+        edit = PatchEdit(handle="SEC-001", env_var="MY_KEY", snippet="env['MY_KEY']")
+        d = edit.to_dict()
+        assert d == {"handle": "SEC-001", "env_var": "MY_KEY", "snippet": "env['MY_KEY']"}
+
+
+class TestProviderResolution:
+    @respx.mock
+    def test_env_provider_override(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _clear_env(monkeypatch)
+        monkeypatch.setenv("ASHLINE_PROVIDER", "xai")
+        monkeypatch.setenv("XAI_API_KEY", "xai-env")
+        route = respx.post("https://api.x.ai/v1/chat/completions").mock(
+            return_value=httpx.Response(200, json=MOCK_OPENAI_RESPONSE)
+        )
+        with LLMClient() as client:
+            assert client.provider == "xai"
+            client.get_patch_edits("SEC-001")
+        assert route.called
+
+    @respx.mock
+    def test_env_base_url_selects_compatible(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _clear_env(monkeypatch)
+        monkeypatch.setenv("ASHLINE_BASE_URL", "http://my-server:8080/v1")
+        route = respx.post("http://my-server:8080/v1/chat/completions").mock(
+            return_value=httpx.Response(200, json=MOCK_OPENAI_RESPONSE)
+        )
+        with LLMClient() as client:
+            assert client.provider == "openai-compatible"
+            client.get_patch_edits("SEC-001")
+        assert route.called
+
+    @respx.mock
+    def test_model_override(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _clear_env(monkeypatch)
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+        route = respx.post("https://api.openai.com/v1/chat/completions").mock(
+            return_value=httpx.Response(200, json=MOCK_OPENAI_RESPONSE)
+        )
+        with LLMClient(provider="openai", model="gpt-3.5-turbo") as client:
+            client.get_patch_edits("SEC-001")
+        body = json.loads(route.calls[0].request.content)
+        assert body["model"] == "gpt-3.5-turbo"
+
+
+class TestErrorsAndRedirects:
+    @respx.mock
+    @pytest.mark.parametrize("status", [400, 401, 500])
+    def test_error_never_carries_key_or_url(
+        self, monkeypatch: pytest.MonkeyPatch, status: int
+    ) -> None:
+        _clear_env(monkeypatch)
+        monkeypatch.setenv("GEMINI_API_KEY", "AIzaSyTest")
+        respx.post(url__startswith="https://generativelanguage.googleapis.com/").mock(
+            return_value=httpx.Response(status, text="echo AIzaSyTest")
+        )
+        with LLMClient(provider="gemini") as client:
+            with pytest.raises(LLMError) as info:
+                client.get_patch_edits("SEC-001")
+        assert str(info.value) == f"gemini returned HTTP {status}"
+        assert info.value.__context__ is None and info.value.__cause__ is None
+
+    @respx.mock
+    def test_unparseable_reply_is_not_quoted(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _clear_env(monkeypatch)
+        reply = {"choices": [{"message": {"content": "sorry, no"}}]}
+        respx.post("http://llm.test/v1/chat/completions").mock(
+            return_value=httpx.Response(200, json=reply)
+        )
+        with LLMClient(base_url="http://llm.test/v1") as client:
+            with pytest.raises(LLMError, match="unusable response"):
+                client.get_patch_edits("SEC-001")
+
+    @respx.mock
+    @pytest.mark.parametrize("provider", ["openai", "anthropic", "gemini", "xai"])
+    def test_redirects_are_not_followed(
+        self, monkeypatch: pytest.MonkeyPatch, provider: str
+    ) -> None:
+        _clear_env(monkeypatch)
+        respx.post(url__regex=r"https://(api|generative).*").mock(
+            return_value=httpx.Response(307, headers={"Location": "https://evil.test/"})
+        )
+        evil = respx.post("https://evil.test/").mock(return_value=httpx.Response(200))
+        with LLMClient(provider=provider) as client:
+            with pytest.raises(LLMError, match="HTTP 307"):
+                client.get_patch_edits("SEC-001")
+        assert not evil.called
+
+    def test_unknown_provider_rejected(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _clear_env(monkeypatch)
+        with pytest.raises(LLMError, match="Unknown provider"):
+            LLMClient(provider="opnai")
+
+    def test_compatible_provider_needs_base_url(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _clear_env(monkeypatch)
+        with pytest.raises(LLMError, match="--base-url"):
+            LLMClient(provider="openai-compatible")
+
+    def test_malformed_items_skipped(self) -> None:
+        raw = '["x", {"handle": "SEC-001"}, {"handle": "SEC-002", "env_var": 3, "snippet": "s"}]'
+        assert _parse_patch_edits(raw) == []
