@@ -166,6 +166,12 @@ def sweep(
     except Exception as exc:
         known = isinstance(exc, RuntimeError)
         _fail(str(exc) if known else f"Vault error: {type(exc).__name__}", code=2)
+    try:
+        job.preflight()
+    except Exception as exc:
+        known = isinstance(exc, RuntimeError)
+        detail = str(exc) if known else f"Vault error: {type(exc).__name__}."
+        _fail(f"{detail} Nothing in the repository was changed.", code=2)
 
     for f in findings:
         if f.handle not in job.in_tree:

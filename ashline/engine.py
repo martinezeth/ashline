@@ -244,7 +244,22 @@ class Sweep:
 
     @property
     def vault_file_is_committed(self) -> bool:
-        return any(f.file_path == self.vault_file for f in self.findings)
+        """Whether a leak was found in the local vault file and git still tracks that file."""
+        return (
+            isinstance(self.vault, LocalVault)
+            and any(f.file_path == self.vault_file for f in self.findings)
+            and self.vault.tracked()
+        )
+
+    def preflight(self) -> None:
+        """Raise VaultFileError if store() would have to write to an unsafe local vault file.
+
+        Writes nothing, so callers can refuse before a model is asked or a file is changed.
+        """
+        if isinstance(self.vault, LocalVault) and any(
+            self.vault.find_key(f._raw_value) is None for f in self.rewritable
+        ):
+            self.vault.check_writable()
 
     def model_prompt(self) -> str:
         return build_redacted_prompt(self.rewritable, self.scan.root)

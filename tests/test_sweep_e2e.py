@@ -314,6 +314,153 @@ class TestDeterministicByDefault:
         assert (repo / "a.py").read_text() == 'import os\n\nk = os.environ["GITHUB_TOKEN"]\n'
 
 
+def _output(repo: Path, *args: str) -> str:
+    command = ["git", "-C", str(repo), *args]
+    return subprocess.run(command, capture_output=True, check=True, text=True).stdout
+
+
+@needs_gitleaks
+class TestTrackedVaultFile:
+    """The local vault is <root>/.env. A sweep must not add secrets to it while git tracks it."""
+
+    SOURCE = f'k = "{GH}"\n'
+
+    @pytest.fixture
+    def tracked(self, repo: Path) -> Path:
+        (repo / "a.py").write_text(self.SOURCE)
+        (repo / ".env").write_text("PORT=8080\n")
+        _commit(repo)
+        return repo
+
+    def _assert_untouched(self, repo: Path) -> None:
+        assert (repo / "a.py").read_text() == self.SOURCE
+        assert (repo / ".env").read_text() == "PORT=8080\n"
+        assert not (repo / ".gitignore").exists() and not (repo / ".ashline").exists()
+        assert _output(repo, "status", "--porcelain") == ""
+
+    @pytest.mark.parametrize("args", [[], ["--no-verify"]])
+    def test_refused_before_any_change(self, tracked: Path, args: list[str]) -> None:
+        with respx.mock:
+            result = _sweep(tracked, "--no-llm", *args)
+        assert result.exit_code == 2, result.output
+        assert '"git rm --cached .env"' in result.output
+        assert "Nothing in the repository was changed" in result.output
+        self._assert_untouched(tracked)
+
+    def test_refused_from_a_subdirectory(self, tracked: Path) -> None:
+        (tracked / "sub").mkdir()
+        assert _sweep(tracked / "sub", "--no-verify").exit_code == 2
+        self._assert_untouched(tracked)
+
+    def test_refused_before_a_model_is_asked(self, tracked: Path) -> None:
+        with respx.mock(assert_all_called=False) as router:
+            anything = router.route().mock(return_value=httpx.Response(500))
+            result = _sweep(
+                tracked, "--provider", "openai-compatible", "--base-url", "http://llm.test/v1",
+                "--model", "test-model",
+            )
+        assert result.exit_code == 2 and "git rm --cached .env" in result.output
+        assert not anything.called
+        self._assert_untouched(tracked)
+
+    def test_tracked_after_the_first_check(
+        self, tracked: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("ashline.engine.Sweep.preflight", lambda self: None)
+        result = _sweep(tracked, "--no-verify")
+        assert result.exit_code == 2 and "no code was changed: .env is tracked" in result.output
+        self._assert_untouched(tracked)
+
+    def test_following_the_advice(self, tracked: Path) -> None:
+        assert _sweep(tracked, "--no-verify").exit_code == 2
+        _git(tracked, "rm", "--cached", ".env")
+        result = _sweep(tracked, "--no-verify")
+        assert result.exit_code == 0, result.output
+        assert (tracked / ".env").read_text() == f"PORT=8080\nGITHUB_TOKEN={GH}\n"
+        assert (tracked / ".env").stat().st_mode & 0o777 == 0o600
+        assert (tracked / ".gitignore").read_text() == ".env\n"
+        _git(tracked, "add", "-A")
+        assert ".env" not in _output(tracked, "ls-files").splitlines()
+        assert GH not in _output(tracked, "grep", "--cached", "-h", "-e", "")
+
+    def test_history_only_finding_needs_no_write(self, tracked: Path) -> None:
+        (tracked / "a.py").unlink()
+        _commit(tracked)
+        assert _sweep(tracked, "--no-verify").exit_code == 0
+        assert (tracked / ".env").read_text() == "PORT=8080\n"
+
+    def test_value_already_in_the_vault_needs_no_write(self, repo: Path) -> None:
+        (repo / "a.py").write_text(self.SOURCE)
+        (repo / ".env").write_text(f"MY_GH={GH}\n")
+        _commit(repo)
+        result = _sweep(repo, "--no-verify")
+        assert result.exit_code == 0 and "git rm --cached .env" in result.output
+        assert (repo / ".env").read_text() == f"MY_GH={GH}\n"
+        assert 'os.environ["MY_GH"]' in (repo / "a.py").read_text()
+
+    def test_no_untrack_advice_once_untracked(self, repo: Path) -> None:
+        (repo / ".env").write_text(f"GH={GH}\n")
+        _commit(repo)
+        _git(repo, "rm", "--cached", ".env")
+        result = _sweep(repo, "--no-verify")
+        assert result.exit_code == 0 and "git rm --cached" not in result.output
+
+    def test_symlink(self, repo: Path) -> None:
+        (repo / "a.py").write_text(self.SOURCE)
+        (repo / "real.env").write_text("PORT=8080\n")
+        (repo / ".env").symlink_to("real.env")
+        _commit(repo)
+        result = _sweep(repo, "--no-verify")
+        assert result.exit_code == 2 and "symbolic link" in result.output
+        self._assert_untouched(repo)
+
+    def test_directory(self, repo: Path) -> None:
+        (repo / "a.py").write_text(self.SOURCE)
+        _commit(repo)
+        (repo / ".env").mkdir()
+        result = _sweep(repo, "--no-verify")
+        assert result.exit_code == 2 and "not a regular file" in result.output
+        assert isinstance(result.exception, SystemExit)
+        assert (repo / "a.py").read_text() == self.SOURCE
+
+    def test_undecodable_file(self, repo: Path) -> None:
+        (repo / "a.py").write_text(self.SOURCE)
+        _commit(repo)
+        (repo / ".env").write_bytes(b"A=\xff\n")
+        result = _sweep(repo, "--no-verify")
+        assert result.exit_code == 2 and "Vault error: UnicodeDecodeError" in result.output
+        assert isinstance(result.exception, SystemExit)
+        assert (repo / "a.py").read_text() == self.SOURCE
+
+    def test_dotenv_in_a_subdirectory_is_not_the_vault(self, repo: Path) -> None:
+        (repo / "sub").mkdir()
+        (repo / "sub" / ".env").write_text(f"GH={GH}\n")
+        _commit(repo)
+        assert _sweep(repo, "--no-verify").exit_code == 0
+        assert GH not in (repo / "sub" / ".env").read_text()
+        assert GH in (repo / ".env").read_text()
+
+    def test_other_vaults_are_unaffected(
+        self, tracked: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        items: dict[str, str] = {}
+
+        def op(args: list[str], stdin: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
+            if args[:2] == ["item", "create"]:
+                template = json.loads(stdin or b"")
+                items[template["title"]] = template["fields"][0]["value"]
+                return subprocess.CompletedProcess(args, 0, b"", b"")
+            name = args[2] if args[0] == "item" else args[1].split("/")[3]
+            found = name in items
+            return subprocess.CompletedProcess(args, int(not found), items.get(name, "").encode())
+
+        monkeypatch.setattr("ashline.vaults.onepassword._run_op", op)
+        result = _sweep(tracked, "--no-verify", "--vault", "1password")
+        assert result.exit_code == 0, result.output
+        assert items == {"GITHUB_TOKEN": GH}
+        assert (tracked / ".env").read_text() == "PORT=8080\n"
+
+
 def _signed(tmp_path: Path, **finding: object) -> tuple[Path, Path]:
     priv, pub = generate_keypair()
     entry = {

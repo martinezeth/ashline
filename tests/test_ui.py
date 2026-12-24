@@ -373,6 +373,88 @@ class TestFlow:
         assert receipt["signature"] == "invalid" and receipt["gate"] == "blocked"
 
 
+def _files(repo: Path) -> dict[str, bytes]:
+    return {p.name: p.read_bytes() for p in repo.iterdir() if p.is_file()}
+
+
+class TestTrackedVaultFile:
+    """The same refusal as the CLI, before a preview is made and again before it is applied."""
+
+    def _track(self, repo: Path) -> None:
+        (repo / ".env").write_text("PORT=8080\n")
+        _git(repo, "add", "-f", ".env")
+        _git(repo, "commit", "-m", "env")
+
+    def test_preview_is_refused(self, server: UIServer, repo: Path) -> None:
+        self._track(repo)
+        before = _files(repo)
+        with respx.mock(assert_all_called=False) as router:
+            anything = router.route().mock(return_value=httpx.Response(500))
+            for body in ({}, {"provider": "openai", "model": "test-model"}):
+                reply = request(server, "POST", "/api/sweep/preview", body)
+                assert reply.status == 409
+                assert "git rm --cached .env" in reply.json["error"]
+        assert not anything.called
+        assert _files(repo) == before and not (repo / ".ashline").exists()
+        assert request(server, "GET", "/api/state").json["preview"] is None
+
+        _git(repo, "rm", "--cached", ".env")
+        plan = request(server, "POST", "/api/sweep/preview").json["preview"]["plan_id"]
+        assert request(server, "POST", "/api/sweep/apply", {"plan_id": plan}).status == 200
+        assert GH in (repo / ".env").read_text() and GH not in (repo / "app.py").read_text()
+
+    def test_apply_is_refused_if_tracked_since_the_preview(
+        self, server: UIServer, repo: Path
+    ) -> None:
+        plan = request(server, "POST", "/api/sweep/preview").json["preview"]["plan_id"]
+        self._track(repo)
+        before = _files(repo)
+        reply = request(server, "POST", "/api/sweep/apply", {"plan_id": plan})
+        assert reply.status == 409
+        assert reply.json["error"].startswith("No code was changed. .env is tracked by git")
+        assert _files(repo) == before and not (repo / ".ashline").exists()
+        # The plan is kept, so it can be applied once the file is untracked.
+        _git(repo, "rm", "--cached", ".env")
+        assert request(server, "POST", "/api/sweep/apply", {"plan_id": plan}).status == 200
+
+    def test_symlink_is_refused(self, server: UIServer, repo: Path) -> None:
+        (repo / ".env").symlink_to(".env.example")
+        reply = request(server, "POST", "/api/sweep/preview")
+        assert reply.status == 409 and "symbolic link" in reply.json["error"]
+
+    def test_unreadable_vault_is_a_vault_error(self, server: UIServer, repo: Path) -> None:
+        (repo / ".env").write_bytes(b"A=\xff\n")
+        reply = request(server, "POST", "/api/sweep/preview")
+        assert reply.status == 502 and reply.json["error"] == "Vault error: UnicodeDecodeError"
+
+    def test_other_vaults_are_unaffected(
+        self, server: UIServer, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._track(repo)
+        monkeypatch.setattr(
+            "ashline.vaults.onepassword._run_op",
+            lambda args, stdin=None: subprocess.CompletedProcess(args, 1, b"", b""),
+        )
+        reply = request(server, "POST", "/api/sweep/preview", {"vault": "1password"})
+        assert reply.status == 200 and reply.json["preview"]["vault"] == "1password"
+
+    def test_state_and_check(self, server: UIServer, repo: Path) -> None:
+        assert request(server, "GET", "/api/state").json["vault_file_tracked"] is False
+        self._track(repo)
+        assert request(server, "GET", "/api/state").json["vault_file_tracked"] is True
+        with respx.mock:
+            respx.get(GITHUB_API).mock(return_value=httpx.Response(401))
+            respx.get(STRIPE_API).mock(return_value=httpx.Response(401))
+            assert request(server, "POST", "/api/check").status == 200
+        assert (repo / ".env").read_text() == "PORT=8080\n"
+
+    def test_page_wording(self, server: UIServer) -> None:
+        script = request(server, "GET", "/static/app.js").text
+        assert script.count("D.vault_file_tracked ?") == 4
+        assert "Kept in .env (local vault)" in script
+        assert "Ashline does not rewrite .env because it is the local vault." in script
+
+
 class TestDeterministicDefault:
     def test_environment_never_selects_a_model(
         self, server: UIServer, monkeypatch: pytest.MonkeyPatch

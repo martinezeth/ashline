@@ -26,6 +26,7 @@ const S = { view: 1, sel: 0, vault: null, provider: "", model: "", custom: false
 // Always the starting choice: an API key in the environment never selects an LLM.
 const DETERMINISTIC = "Deterministic (no LLM)";
 const CUSTOM = "custom";
+const VAULT_KEPT = "Ashline does not rewrite .env because it is the local vault. Replace the value there after you rotate the key.";
 const provider = () => D.providers.find(p => p.id === S.provider) || { id: "", needs_base_url: false };
 const vault = () => D.vaults.find(v => v.id === S.vault);
 const clock = iso => iso ? iso.slice(11, 19) + " UTC" : "";
@@ -120,8 +121,8 @@ function renderSide() {
   const step = (k, title, body) => `<li class="step">${I[k](16)}<div><b>${title}</b>${body}</div></li>`;
   const old = f.old_key_status, fresh = f.new_key_status, done = f.replaced || !f.in_working_tree;
   const steps = [
-    step(done ? "pass" : "todo", f.replaced ? "Replaced in code" : done ? "Not in the current code" : f.in_vault_file ? "Committed .env file" : "Replace in code",
-      `<p>${esc(f.file_path)}, line ${f.line}${f.in_vault_file && !done ? ". Untrack it: git rm --cached .env" : ""}</p>`),
+    step(done ? "pass" : "todo", f.replaced ? "Replaced in code" : done ? "Not in the current code" : f.in_vault_file ? (D.vault_file_tracked ? "Committed .env file" : "Kept in .env (local vault)") : "Replace in code",
+      `<p>${esc(f.file_path)}, line ${f.line}${f.in_vault_file && !done ? (D.vault_file_tracked ? ". Untrack it: git rm --cached .env" : ". " + VAULT_KEPT) : ""}</p>`),
     step(f.replaced ? "pass" : "todo", f.replaced ? "Old value stored in vault" : "Old value goes to the vault", `<p>${esc(vault().label)}, as ${esc(f.env_var)}</p>`),
     step(old === "revoked" ? "pass" : old === "live" ? "fail" : old ? "wait" : "todo",
       old === "revoked" ? "Old key revoked" : old === "live" ? '<span class="fail">Old Key Still Live</span>' : old ? "Not proven revoked" : "Revoke the old key",
@@ -161,8 +162,8 @@ function renderDetail() {
     const [L, R] = diffHTML(file.rows);
     main = `<div class="diff"><div class="side-a"><div class="c-head"><b>Before</b>The key was written in the file. Hidden here too.</div><div class="code" tabindex="0" aria-label="Code before">${L}</div></div>
       <div class="side-b"><div class="c-head"><b>After</b>${p.applied ? "Written to disk" : "Preview, not written yet"}</div><div class="code" tabindex="0" aria-label="Code after">${R}</div></div></div>`;
-  } else main = `<div class="empty pane"><h2>${f.in_vault_file && f.in_working_tree ? "This .env file is committed" : f.in_working_tree ? "No preview yet" : "Nothing to rewrite"}</h2>
-    <p>${f.in_vault_file && f.in_working_tree ? "It is also the local vault, so Ashline does not rewrite it. Untrack it with git rm --cached .env." : f.in_working_tree ? "Run a sweep preview to see the change." : "This key is not in the current files, but it is still in git history. Revoke it, then run the Deterministic Check."}</p></div>`;
+  } else main = `<div class="empty pane"><h2>${f.in_vault_file && f.in_working_tree ? (D.vault_file_tracked ? "This .env file is committed" : "Kept in .env (local vault)") : f.in_working_tree ? "No preview yet" : "Nothing to rewrite"}</h2>
+    <p>${f.in_vault_file && f.in_working_tree ? (D.vault_file_tracked ? "It is also the local vault, so Ashline does not rewrite it. Untrack it with git rm --cached .env." : VAULT_KEPT) : f.in_working_tree ? "Run a sweep preview to see the change." : "This key is not in the current files, but it is still in git history. Revoke it, then run the Deterministic Check."}</p></div>`;
   const warnings = (p && p.warnings || []).filter(w => w.startsWith(f.handle + " "));
   $("#detail").innerHTML = `
     <div class="d-head"><h1>${esc(f.env_var)}</h1><span class="t2">Leaked ${esc(f.provider)} key in <span class="mono">${esc(f.file_path)}:${f.line}</span></span><div class="d-act">${D.t3_installed ? "" : t3Btn("t3Open", f, "T3 Code (optional)", "quiet")}${promptBtn("promptOpen", f)}${D.t3_installed ? t3Btn("t3Open", f, "Send to T3 Code") : ""}</div></div>
@@ -328,7 +329,15 @@ const runCheck = () => { if (!D.findings.length) return; S.view = 2; run("check"
 const apply = () => run("apply", () => api("/api/sweep/apply", { plan_id: D.preview.plan_id }), "Sweep applied");
 /* A first preview without a model: local, and writes nothing. */
 const quietPreview = () => D.findings.some(f => f.in_working_tree && !f.in_vault_file) && run("sweep", () => preview({}));
-const rescan = async () => { await run("scan", () => api("/api/scan", {}), "Scan done"); if (!S.error) { await quietPreview(); inspect(); } };
+const rescan = async () => {
+  await run("scan", () => api("/api/scan", {}), "Scan done");
+  if (S.error) return;
+  await quietPreview();
+  // A successful inspect() clears the banner, which must not hide why the preview was refused.
+  const refused = S.error;
+  await inspect();
+  if (refused && !S.error) { S.error = refused; render(); }
+};
 let inspection = 0;
 async function inspect() {
   const mine = ++inspection;
@@ -383,7 +392,8 @@ function buildMenu(root) {
   };
   const choose = async i => {
     S[key] = options()[i][0]; close(true); render();
-    if (D.preview && !D.preview.applied) quietPreview();
+    // No preview yet also covers one refused because of the vault chosen before.
+    if (!D.preview || !D.preview.applied) quietPreview();
   };
   btn.addEventListener("click", () => ul.hidden ? open() : close(true));
   btn.addEventListener("keydown", e => { if (e.key === "ArrowDown") { e.preventDefault(); open(); } });

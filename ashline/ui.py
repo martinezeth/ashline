@@ -48,6 +48,7 @@ from ashline.llm import COMMON_MODELS, PROVIDER_DEFAULTS, LLMClient, LLMError
 from ashline.receipt import evaluate_receipt, public_view, render_report
 from ashline.rewriter import read_source, redact_snippet
 from ashline.scanner import Finding, env_var_for
+from ashline.vaults.local import LocalVault, VaultFileError
 from ashline.verifiers import VerifyResult, get_verifier
 from ashline.wire import LeakGuard, WireLeakError
 
@@ -256,6 +257,7 @@ class Session:
             },
             "vaults": self._vaults(),
             "default_vault": self.default_vault,
+            "vault_file_tracked": LocalVault(self.scan.root / ".env").tracked(),
             "providers": self._providers(),
             "model_catalog": self._model_catalog(),
             "t3_installed": t3.installed(),
@@ -385,6 +387,12 @@ class Session:
         job = self._new_job(self._vault_name(data))
         if not job.rewritable:
             raise ApiError(409, "No leaked value is left in the working tree to rewrite.")
+        try:
+            job.preflight()
+        except VaultFileError as exc:
+            raise ApiError(409, str(exc)) from None
+        except Exception as exc:
+            raise ApiError(502, f"Vault error: {safe_detail(exc)}") from None
 
         request: dict[str, Any] | None = None
         model_error: str | None = None
@@ -448,6 +456,8 @@ class Session:
         job = plan.job
         try:
             job.store()
+        except VaultFileError as exc:
+            raise ApiError(409, f"No code was changed. {exc}") from None
         except Exception as exc:
             detail = safe_detail(exc)
             raise ApiError(502, f"Vault error, no code was changed: {detail}") from None

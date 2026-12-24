@@ -339,3 +339,218 @@ class TestLocalVaultValues:
 
         LocalVault(env_path=tmp_path / ".env").put("K", "v")
         assert (tmp_path / ".env").stat().st_mode & 0o777 == 0o600
+
+
+VALUE = "s3cr3t-value"
+
+
+def _git(repo: Path, *args: str) -> str:
+    command = ["git", "-C", str(repo), "-c", "user.name=T", "-c", "user.email=t@e.c", *args]
+    return subprocess.run(command, capture_output=True, check=True, text=True).stdout
+
+
+class TestLocalVaultAndGit:
+    """The local vault never writes into a file that git tracks or that it cannot vouch for."""
+
+    @pytest.fixture
+    def repo(self, tmp_path: Path) -> Path:
+        path = tmp_path / "repo"
+        path.mkdir()
+        _git(path, "init")
+        return path
+
+    def _track(self, repo: Path, name: str = ".env", commit: bool = True) -> Path:
+        path = repo / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("PORT=8080\n")
+        _git(repo, "add", "-f", name)
+        if commit:
+            _git(repo, "commit", "-m", "x")
+        return path
+
+    def _refused(self, env: Path) -> str:
+        from ashline.vaults.local import LocalVault, VaultFileError
+
+        gitignore = env.parent / ".gitignore"
+        before = gitignore.read_bytes() if gitignore.exists() else None
+        with pytest.raises(VaultFileError) as info:
+            LocalVault(env_path=env).put("K", VALUE)
+        assert VALUE not in str(info.value)
+        assert (gitignore.read_bytes() if gitignore.exists() else None) == before
+        return str(info.value)
+
+    @pytest.mark.parametrize("commit", [True, False])
+    def test_tracked_or_staged(self, repo: Path, commit: bool) -> None:
+        env = self._track(repo, commit=commit)
+        assert '"git rm --cached .env"' in self._refused(env)
+        assert env.read_text() == "PORT=8080\n"
+
+    def test_deleted_from_the_working_tree_only(self, repo: Path) -> None:
+        env = self._track(repo)
+        env.unlink()
+        assert "tracked by git" in self._refused(env)
+        assert not env.exists()
+
+    def test_tracked_and_ignored(self, repo: Path) -> None:
+        env = self._track(repo)
+        (repo / ".gitignore").write_text(".env\n")
+        assert "tracked by git" in self._refused(env)
+        assert env.read_text() == "PORT=8080\n"
+
+    @pytest.mark.parametrize(
+        ("name", "shown"),
+        [
+            ("config/secrets.env", "config/secrets.env"),
+            ("my vault.env", "'my vault.env'"),
+            ("[a]*.env", "'[a]*.env'"),
+            ("caf\u00e9.env", "'caf\u00e9.env'"),
+        ],
+    )
+    def test_tracked_custom_path(self, repo: Path, name: str, shown: str) -> None:
+        env = self._track(repo, name)
+        assert f'"git rm --cached {shown}"' in self._refused(env)
+        assert env.read_text() == "PORT=8080\n"
+
+    def test_name_is_not_a_pattern(self, repo: Path) -> None:
+        from ashline.vaults.local import LocalVault
+
+        self._track(repo, "a.env")
+        assert LocalVault(env_path=repo / "*.env").tracked() is False
+
+    def test_merge_conflict_names_the_file_once(self, repo: Path) -> None:
+        env = self._track(repo)
+        blob = _git(repo, "rev-parse", "HEAD:.env").strip()
+        entries = "".join(f"100644 {blob} {stage}\t.env\n" for stage in (1, 2, 3))
+        _git(repo, "rm", "--cached", ".env")
+        subprocess.run(
+            ["git", "-C", str(repo), "update-index", "--index-info"],
+            input=entries, text=True, check=True,
+        )
+        assert self._refused(env).startswith(".env is tracked by git, ")
+
+    def test_untracked(self, repo: Path) -> None:
+        from ashline.vaults.local import LocalVault
+
+        env = repo / ".env"
+        env.write_text("PORT=8080\n")
+        env.chmod(0o644)
+        LocalVault(env_path=env).put("K", VALUE)
+        assert env.read_text() == f"PORT=8080\nK={VALUE}\n"
+        assert env.stat().st_mode & 0o777 == 0o600
+        assert (repo / ".gitignore").read_text() == ".env\n"
+        _git(repo, "add", "-A")
+        assert _git(repo, "ls-files").split() == [".gitignore"]
+
+    def test_untracked_custom_name(self, repo: Path) -> None:
+        from ashline.vaults.local import LocalVault
+
+        (repo / "config").mkdir()
+        LocalVault(env_path=repo / "config" / "secrets.env").put("K", VALUE)
+        assert (repo / "config" / ".gitignore").read_text() == "secrets.env\n"
+        _git(repo, "add", "-A")
+        assert _git(repo, "ls-files").split() == ["config/.gitignore"]
+
+    @pytest.mark.parametrize("rules", [".env\n!.env\n", ".env\n!.env*\n", "!.env\n"])
+    def test_later_gitignore_rule_does_not_expose_the_vault(self, repo: Path, rules: str) -> None:
+        from ashline.vaults.local import LocalVault
+
+        (repo / ".gitignore").write_text(rules)
+        vault = LocalVault(env_path=repo / ".env")
+        vault.put("K", VALUE)
+        vault.put("L", VALUE)
+        assert (repo / ".gitignore").read_text() == rules + ".env\n"
+        _git(repo, "add", "-A")
+        assert _git(repo, "ls-files").split() == [".gitignore"]
+
+    def test_put_works_after_untracking(self, repo: Path) -> None:
+        from ashline.vaults.local import LocalVault
+
+        env = self._track(repo)
+        _git(repo, "rm", "--cached", ".env")
+        LocalVault(env_path=env).put("K", VALUE)
+        assert env.read_text() == f"PORT=8080\nK={VALUE}\n"
+
+    @pytest.mark.parametrize("target", ["tracked", "outside", "dangling"])
+    def test_symlink(self, repo: Path, tmp_path: Path, target: str) -> None:
+        paths = {"tracked": repo / "real.env", "outside": tmp_path / "x", "dangling": repo / "no"}
+        self._track(repo, "real.env")
+        paths["outside"].write_text("PORT=8080\n")
+        (repo / ".env").symlink_to(paths[target])
+        assert "symbolic link" in self._refused(repo / ".env")
+        if target == "dangling":
+            assert not paths[target].exists()
+        else:
+            assert paths[target].read_text() == "PORT=8080\n"
+
+    def test_symlink_created_after_the_check(
+        self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from ashline.vaults.local import LocalVault
+
+        (tmp_path / "x").write_text("PORT=8080\n")
+        (repo / ".env").symlink_to(tmp_path / "x")
+        monkeypatch.setattr(LocalVault, "check_writable", lambda self: None)
+        with pytest.raises(OSError):
+            LocalVault(env_path=repo / ".env").put("K", VALUE)
+        assert (tmp_path / "x").read_text() == "PORT=8080\n"
+
+    def test_directory(self, repo: Path) -> None:
+        from ashline.vaults.local import LocalVault
+
+        (repo / ".env").mkdir()
+        assert "not a regular file" in self._refused(repo / ".env")
+        assert LocalVault(env_path=repo / ".env").find_key(VALUE) is None
+
+    def test_filesystem_without_modes(self, repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        from ashline.vaults.local import LocalVault
+
+        def refuse(*args: Any, **kwargs: Any) -> None:
+            raise PermissionError
+
+        monkeypatch.setattr("ashline.vaults.local.os.chmod", refuse)
+        (repo / ".env").write_text("PORT=8080\n")
+        LocalVault(env_path=repo / ".env").put("K", VALUE)
+        assert (repo / ".env").read_text() == f"PORT=8080\nK={VALUE}\n"
+
+    def test_outside_a_repository(self, tmp_path: Path) -> None:
+        from ashline.vaults.local import LocalVault
+
+        vault = LocalVault(env_path=tmp_path / ".env")
+        assert vault.tracked() is False
+        vault.put("K", VALUE)
+        assert vault.get("K") == VALUE
+
+    def test_broken_worktree_link_is_not_taken_for_no_repository(self, tmp_path: Path) -> None:
+        (tmp_path / ".git").write_text("gitdir: /nonexistent/worktree\n")
+        assert "Cannot tell" in self._refused(tmp_path / ".env")
+        assert not (tmp_path / ".env").exists()
+
+    def test_git_missing(self, repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        def missing(*args: Any, **kwargs: Any) -> None:
+            raise FileNotFoundError("git")
+
+        monkeypatch.setattr(subprocess, "run", missing)
+        assert "Cannot tell whether .env" in self._refused(repo / ".env")
+        assert not (repo / ".env").exists()
+
+    def test_git_failure(self, repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        def broken(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            return subprocess.CompletedProcess(cmd, 128, "", f"fatal: dubious ownership {VALUE}")
+
+        monkeypatch.setattr(subprocess, "run", broken)
+        message = self._refused(repo / ".env")
+        assert "git exit code 128" in message and "dubious" not in message
+
+    def test_tracked(self, repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        from ashline.vaults.local import LocalVault
+
+        vault = LocalVault(env_path=repo / ".env")
+        assert vault.tracked() is False
+        self._track(repo)
+        assert vault.tracked() is True
+
+        def missing(*args: Any, **kwargs: Any) -> None:
+            raise FileNotFoundError("git")
+
+        monkeypatch.setattr(subprocess, "run", missing)
+        assert vault.tracked() is True
