@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="ashline-token" content="__ASHLINE_TOKEN__">
+<title>Ashline</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18' fill='%23ededef'%3E%3Crect width='18' height='18' fill='%2309090b'/%3E%3Cpath d='M0 8h6v2H0zM7 4h8v6H7zM16 8h2v2h-2zM0 13h18v2H0z'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+
+<header>
+  <div class="brand">
+    <svg width="18" height="18" viewBox="0 0 18 18" fill="#ededef" aria-hidden="true"><path d="M0 8h6v2H0zM7 4h8v6H7zM16 8h2v2h-2zM0 13h18v2H0z"/></svg>
+    ashline
+  </div>
+  <div class="repo mono" id="repo"></div>
+  <div class="tabs" role="tablist" aria-label="Views">
+    <button class="tab" role="tab" id="tab1" aria-controls="v1" data-view="1">Findings &amp; Diff <kbd>1</kbd></button>
+    <button class="tab" role="tab" id="tab2" aria-controls="v2" data-view="2">Deterministic Check <kbd>2</kbd></button>
+    <button class="tab" role="tab" id="tab3" aria-controls="v3" data-view="3">Signed Receipt &amp; PR <kbd>3</kbd></button>
+  </div>
+  <button class="gate k-wait" id="gate" title="What the PR Gate would report for the current receipt. Click for details."></button>
+</header>
+
+<div class="bar">
+  <div class="sel" data-sel="vault">
+    <button id="btnVault" aria-haspopup="listbox" aria-expanded="false" title="Where the old values are stored"><span class="t3">Vault</span><span class="val"></span><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" class="t3" aria-hidden="true"><path d="m3 4.5 3 3 3-3"/></svg></button>
+    <ul class="menu" role="listbox" aria-label="Vault" tabindex="-1" hidden></ul>
+  </div>
+  <div class="sel" data-sel="provider">
+    <button id="btnModel" aria-haspopup="listbox" aria-expanded="false" title="How the replacement code is written. The built-in rewrite uses no AI. An LLM is optional and never sees a detected secret."><span class="t3">Rewriter</span><span class="val"></span><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" class="t3" aria-hidden="true"><path d="m3 4.5 3 3 3-3"/></svg></button>
+    <ul class="menu" role="listbox" aria-label="Rewriter" tabindex="-1" hidden></ul>
+  </div>
+  <input class="field" id="modelId" aria-label="Model ID" spellcheck="false" autocomplete="off" hidden>
+  <input class="field" id="baseUrl" aria-label="Base URL" placeholder="http://localhost:11434/v1" spellcheck="false" autocomplete="off" hidden>
+  <div class="grow"></div>
+  <button class="btn" id="rescan" title="Run gitleaks again on this repository's commits">Rescan</button>
+  <button class="btn" id="runSweep" title="Plan the rewrite and show it. Nothing is written until you apply it."></button>
+  <button class="btn" id="runCheck" title="Send each key to its matched provider, to see whether it still works. Read-only."></button>
+</div>
+
+<div class="banner" id="error" role="alert" hidden></div>
+<div class="banner" id="live-key" role="alert" hidden></div>
+<div class="banner info" id="plan" hidden></div>
+
+<main>
+  <section class="view" id="v1" role="tabpanel" aria-labelledby="tab1">
+    <div class="side" id="side"></div>
+    <div class="detail" id="detail"></div>
+  </section>
+  <section class="view" id="v2" role="tabpanel" aria-labelledby="tab2" hidden></section>
+  <section class="view" id="v3" role="tabpanel" aria-labelledby="tab3" hidden></section>
+</main>
+
+<footer>
+  <span id="foot">Runs only on this computer (127.0.0.1).</span>
+  <div class="keys">
+    <span><kbd>J / K</kbd> Next / previous finding</span>
+    <span><kbd>V</kbd> Vault</span><span><kbd>M</kbd> Rewriter</span>
+    <span><kbd>S</kbd> Preview sweep</span><span><kbd>C</kbd> Check</span>
+  </div>
+</footer>
+
+<dialog id="t3" aria-labelledby="t3Title">
+  <div class="m-h"><h2 id="t3Title">Send to T3 Code</h2><span class="t3">Optional. Ashline works without it.</span><button class="x" id="t3Close" aria-label="Close"><kbd>Esc</kbd></button></div>
+  <div class="m-b">
+    <div class="m-l">
+      <label class="f">Findings<select class="field" id="t3Scope"></select></label>
+      <label class="f">Environment<select class="field" id="t3Env"></select></label>
+      <div class="row2" id="t3Custom">
+        <label class="f">Label<input class="field" id="t3Label" placeholder="Build server" autocomplete="off"></label>
+        <label class="f">Environment ID<input class="field" id="t3EnvId" placeholder="optional, for links" autocomplete="off" spellcheck="false"></label>
+      </div>
+      <label class="f" id="t3SshRow">SSH host<input class="field" id="t3Ssh" placeholder="user@host or ssh alias, optional" autocomplete="off" spellcheck="false"></label>
+      <label class="f">Project path on that computer<input class="field" id="t3Project" autocomplete="off" spellcheck="false"></label>
+      <div class="dest" role="radiogroup" aria-label="Send to">
+        <label class="opt"><input type="radio" name="t3dest" value="new" checked><b>New thread</b><p>Starts in the project folder, or in a new git worktree.</p></label>
+        <label class="opt"><input type="radio" name="t3dest" value="existing"><b>Existing thread</b><p>A busy thread gets the prompt as its next turn.</p></label>
+      </div>
+      <label class="f" id="t3TreeRow">New worktree from (optional)<input class="field" id="t3Tree" placeholder="branch, tag or commit" autocomplete="off" spellcheck="false"><span class="hint">A worktree holds committed work only. Commit the rewrite first, then name that branch.</span></label>
+      <div id="t3Threads"></div>
+    </div>
+    <div class="m-r"><div class="c-head"><b>Prompt</b>Exactly what T3 Code receives<span class="badge" id="t3Badge"></span></div><pre id="t3Prompt" tabindex="0" aria-label="Prompt"></pre></div>
+  </div>
+  <div class="m-n" id="t3Note" aria-live="polite"></div>
+  <div class="m-f"><span class="grow"></span><a class="btn" id="t3Link">Open in T3 Code</a><button class="btn" id="t3Copy">Copy prompt</button><button class="btn go" id="t3Send">Send</button></div>
+</dialog>
+<div class="sr" id="say" aria-live="polite"></div>
+</body>
+</html>

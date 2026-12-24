@@ -1,0 +1,768 @@
+"""Local web UI: a small HTTP server on 127.0.0.1 over the same engine as the CLI.
+
+No response ever carries a raw secret. Findings are described by handle, fingerprint,
+location and env var name, code is redacted before it is serialised, and every JSON
+response is checked by Leak Guard before it is written.
+"""
+
+from __future__ import annotations
+
+import difflib
+import errno
+import functools
+import hmac
+import importlib.util
+import json
+import os
+import re
+import secrets
+import shutil
+import threading
+import time
+from collections.abc import Callable
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib import resources
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlsplit
+
+import httpx
+
+from ashline import __version__, t3
+from ashline.engine import (
+    VAULT_NAMES,
+    Scan,
+    Sweep,
+    SweepError,
+    config_dir,
+    get_commit_sha,
+    get_repo_name,
+    get_vault,
+    load_signing_key,
+    origin_url,
+    safe_detail,
+)
+from ashline.exa_docs import get_console_url, lookup_revocation_docs_sync
+from ashline.llm import PROVIDER_DEFAULTS, LLMClient, LLMError
+from ashline.receipt import evaluate_receipt, public_view, render_report
+from ashline.rewriter import read_source, redact_snippet
+from ashline.scanner import Finding, env_var_for
+from ashline.verifiers import VerifyResult, get_verifier
+from ashline.wire import LeakGuard, WireLeakError
+
+HOST = "127.0.0.1"
+DEFAULT_PORT = 4319
+_MAX_BODY = 64 * 1024
+_DIFF_CONTEXT = 8
+_MAX_LINE = 400
+
+_PROVIDER_LABELS = {
+    "openai": "OpenAI",
+    "anthropic": "Anthropic",
+    "gemini": "Google Gemini",
+    "xai": "xAI",
+    "openai-compatible": "Local / Ollama (OpenAI-compatible)",
+}
+_KEY_ENVS = {
+    "openai": ("OPENAI_API_KEY",),
+    "anthropic": ("ANTHROPIC_API_KEY",),
+    "gemini": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
+    "xai": ("XAI_API_KEY",),
+    "openai-compatible": ("ASHLINE_API_KEY",),
+}
+_STATIC = {
+    "/static/app.css": ("app.css", "text/css; charset=utf-8"),
+    "/static/app.js": ("app.js", "text/javascript; charset=utf-8"),
+}
+_SECURITY_HEADERS = {
+    "Content-Security-Policy": (
+        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+        "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    ),
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-store",
+    "X-Frame-Options": "DENY",
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "Cross-Origin-Opener-Policy": "same-origin",
+}
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _text(data: dict[str, Any], key: str, limit: int = 4096) -> str | None:
+    """An optional string field; blank counts as absent."""
+    value = data.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, str) or len(value) > limit:
+        raise ApiError(400, f"Invalid {key}.")
+    return value.strip() or None
+
+
+# --- diff -----------------------------------------------------------------------------------
+
+_DOTENV_RE = re.compile(r"^(\s*#?\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*\s*=\s*)(\S.*)$")
+_HANDLE_OR_REF_RE = re.compile(r"[\"']?(?:SEC-\d{3,}|\$\{[A-Z_][A-Z0-9_]*\})[\"']?")
+
+
+def _is_dotenv(name: str) -> bool:
+    return name == ".env" or name.startswith(".env.")
+
+
+def _mask_dotenv(line: str) -> str:
+    """Hide dotenv values, which may be secrets gitleaks did not report."""
+    match = _DOTENV_RE.match(line)
+    if match and not _HANDLE_OR_REF_RE.fullmatch(match.group(2).strip()):
+        return match.group(1) + "••••••"
+    return line
+
+
+def _diff_rows(before: str, after: str, dotenv: bool) -> list[list[Any]]:
+    """Rows of [kind, old line number, new line number, text]; "@" marks skipped lines."""
+
+    def lines(text: str) -> list[str]:
+        out = text.encode("utf-8", "replace").decode("utf-8").splitlines()
+        return [_mask_dotenv(line) for line in out] if dotenv else out
+
+    old, new = lines(before), lines(after)
+
+    def row(kind: str, a: int | None, b: int | None, text: str) -> list[Any]:
+        shown = text if len(text) <= _MAX_LINE else text[:_MAX_LINE] + " ..."
+        return [kind, a, b, shown]
+
+    rows: list[list[Any]] = []
+    matcher = difflib.SequenceMatcher(None, old, new, autojunk=False)
+    for group in matcher.get_grouped_opcodes(_DIFF_CONTEXT):
+        if rows:
+            rows.append(["@", None, None, ""])
+        for tag, a1, a2, b1, b2 in group:
+            if tag == "equal":
+                rows += [row("=", a1 + i + 1, b1 + i + 1, old[a1 + i]) for i in range(a2 - a1)]
+                continue
+            rows += [row("-", i + 1, None, old[i]) for i in range(a1, a2)]
+            rows += [row("+", None, i + 1, new[i]) for i in range(b1, b2)]
+    return rows
+
+
+# --- session --------------------------------------------------------------------------------
+
+
+class Plan:
+    """A previewed sweep, kept so that apply() writes exactly what was shown."""
+
+    def __init__(self, job: Sweep, rewrites: dict[str, str], view: dict[str, Any]) -> None:
+        self.id = secrets.token_urlsafe(12)
+        self.job = job
+        self.rewrites = rewrites
+        self.originals = {path: read_source(Path(path)) for path in rewrites}
+        self.view = view
+
+
+class Session:
+    """State behind one running UI. Raw secrets stay in memory and never enter a response."""
+
+    def __init__(self, path: str = ".", vault: str = "local") -> None:
+        self.path = path
+        self.token = secrets.token_urlsafe(32)
+        self.default_vault = vault
+        self.lock = threading.Lock()
+        # Checks every JSON response. Separate from the per-sweep guard on model requests.
+        self.outbound = LeakGuard()
+        for names in _KEY_ENVS.values():
+            for name in names:
+                self._protect(os.environ.get(name))
+        self._protect(os.environ.get("EXA_API_KEY"))
+        self.docs: dict[str, dict[str, str]] = {}
+        self._rescan()
+
+    def _protect(self, value: str | None) -> None:
+        # Very short values would match ordinary text.
+        if value and len(value) >= 8:
+            self.outbound.register(value)
+
+    def _rescan(self) -> None:
+        scan = Scan(self.path)
+        for f in scan.findings:
+            self.outbound.register(f._raw_value)
+        self.scan = scan
+        self.scanned_at = _now()
+        self.plan: Plan | None = None
+        # The sweep that was applied, or that the last check used.
+        self.job: Sweep | None = None
+        self.applied: dict[str, Any] | None = None
+        self.replaced: set[str] = set()
+        self.results: dict[str, VerifyResult] = {}
+        self.check_log: list[dict[str, Any]] = []
+        self.checked_at: str | None = None
+
+    # --- views ---
+
+    def _relative(self, file_path: str) -> str:
+        path = Path(file_path)
+        root = self.scan.root
+        return str(path.relative_to(root)) if path.is_relative_to(root) else file_path
+
+    def _env_vars(self) -> dict[str, str]:
+        job = self.job or (self.plan.job if self.plan else None)
+        if job and job.env_vars:
+            return job.env_vars
+        return {f.handle: env_var_for(f) for f in self.scan.findings}
+
+    def _finding(self, f: Finding, env_vars: dict[str, str]) -> dict[str, Any]:
+        result = self.results.get(f.handle)
+        return {
+            **f.to_public_dict(),
+            "file_path": self._relative(f.file_path),
+            "env_var": env_vars[f.handle],
+            "in_working_tree": f.handle in self.scan.in_tree,
+            "in_vault_file": f.file_path == str(self.scan.root / ".env"),
+            "replaced": f.handle in self.replaced,
+            "console_url": get_console_url(f.provider),
+            "docs": self.docs.get(f.provider),
+            "can_check": get_verifier(f.provider) is not None,
+            "old_key_status": result.old_key_status if result else None,
+            "old_http_code": result.old_http_code if result else None,
+            "new_key_status": result.new_key_status if result else None,
+            "new_http_code": result.new_http_code if result else None,
+            "verified": result.agent_claim_verified if result else False,
+        }
+
+    def state(self) -> dict[str, Any]:
+        env_vars = self._env_vars()
+        receipt = self.receipt()
+        return {
+            "version": __version__,
+            "repo": get_repo_name(self.path),
+            "commit": get_commit_sha(self.path),
+            "root": str(self.scan.root),
+            "scanned_at": self.scanned_at,
+            "checked_at": self.checked_at,
+            "findings": [self._finding(f, env_vars) for f in self.scan.findings],
+            "summary": {
+                "total": len(self.scan.findings),
+                "in_working_tree": len(self.scan.in_tree),
+                "live": sum(r.old_key_status == "live" for r in self.results.values()),
+                "revoked": sum(r.old_key_status == "revoked" for r in self.results.values()),
+            },
+            "vaults": self._vaults(),
+            "default_vault": self.default_vault,
+            "providers": self._providers(),
+            "t3_installed": t3.installed(),
+            "preview": self.plan.view if self.plan else self.applied,
+            "check_log": self.check_log,
+            "gate": receipt["gate"],
+        }
+
+    def _vaults(self) -> list[dict[str, Any]]:
+        available = {
+            "local": True,
+            "1password": shutil.which("op") is not None,
+            "aws": importlib.util.find_spec("boto3") is not None,
+        }
+        labels = {"local": "Local .env", "1password": "1Password", "aws": "AWS Secrets Manager"}
+        needs = {"local": "", "1password": "needs the op CLI", "aws": "needs boto3"}
+        return [
+            {
+                "id": name,
+                "label": labels[name],
+                "available": available[name],
+                "note": "" if available[name] else needs[name],
+            }
+            for name in VAULT_NAMES
+        ]
+
+    def _providers(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "id": name,
+                "label": _PROVIDER_LABELS.get(name, name),
+                "model": os.environ.get("ASHLINE_MODEL") or defaults["model"],
+                "key_env": _KEY_ENVS[name][0],
+                "key_present": any(os.environ.get(env) for env in _KEY_ENVS[name]),
+                "needs_base_url": not defaults["base_url"]
+                and not os.environ.get("ASHLINE_BASE_URL"),
+                "ready": any(os.environ.get(env) for env in _KEY_ENVS[name])
+                or (not defaults["base_url"] and bool(os.environ.get("ASHLINE_BASE_URL"))),
+            }
+            for name, defaults in PROVIDER_DEFAULTS.items()
+        ]
+
+    def receipt(self) -> dict[str, Any]:
+        path = self.scan.root / ".ashline" / "receipt.json"
+        if not path.is_file():
+            return {"exists": False, "gate": "none"}
+        # The same rules as the PR Gate action, which verifies with --fail-on-unverified.
+        receipt, signature, errors = evaluate_receipt(path, config_dir() / "ashline.pub", True)
+        shown: dict[str, Any] | None = None
+        if receipt is not None:
+            shown = public_view(receipt)
+            block = receipt.get("signature")
+            if isinstance(block, dict):
+                shown["signature"] = {k: block.get(k) for k in ("alg", "key_id", "sig")}
+        commit = get_commit_sha(self.path)
+        return {
+            "exists": True,
+            "gate": "blocked" if errors else "pass",
+            "path": ".ashline/receipt.json",
+            "receipt": shown,
+            "signature": signature,
+            "errors": [e.replace(str(self.scan.root) + os.sep, "") for e in errors],
+            "comment": render_report(receipt, signature, errors),
+            "head_commit": commit,
+            "made_for_head": shown is not None and shown.get("commit_sha") == commit,
+        }
+
+    # --- actions ---
+
+    def rescan(self, _data: dict[str, Any]) -> dict[str, Any]:
+        self._rescan()
+        return self.state()
+
+    def _vault_name(self, data: dict[str, Any]) -> str:
+        name = _text(data, "vault") or self.default_vault
+        if name not in VAULT_NAMES:
+            raise ApiError(400, "Unknown vault. Use local, 1password, or aws.")
+        return name
+
+    def _new_job(self, vault: str) -> Sweep:
+        try:
+            return Sweep(self.scan, get_vault(vault, self.scan.root))
+        except Exception as exc:
+            detail = safe_detail(exc)
+        raise ApiError(400, f"Vault error: {detail}")
+
+    def _client(self, data: dict[str, Any], guard: LeakGuard) -> LLMClient | None:
+        provider = _text(data, "provider", 64)
+        if provider is None:
+            return None
+        return LLMClient(
+            provider=provider,
+            model=_text(data, "model", 200),
+            base_url=_text(data, "base_url", 2000),
+            leak_guard=guard,
+        )
+
+    def inspect(self, data: dict[str, Any]) -> dict[str, Any]:
+        """Show the request a model would get, without sending it."""
+        job = self._new_job("local")
+        client = self._client(data, job.guard)
+        if client is None or not job.rewritable:
+            return {"request": None}
+        with client:
+            return {"request": self._request_view(client, job, sent=False)}
+
+    def _request_view(self, client: LLMClient, job: Sweep, sent: bool) -> dict[str, Any]:
+        view = client.describe_request(job.model_prompt())
+        blocked = job.guard.contains_secret(json.dumps(view))
+        if blocked:
+            view = {**view, "body": None}
+        return {**view, "sent": sent and not blocked, "blocked": blocked}
+
+    def preview(self, data: dict[str, Any]) -> dict[str, Any]:
+        """Plan a sweep and return its redacted diff. Changes no file and no vault."""
+        job = self._new_job(self._vault_name(data))
+        if not job.rewritable:
+            raise ApiError(409, "No leaked value is left in the working tree to rewrite.")
+
+        request: dict[str, Any] | None = None
+        model_error: str | None = None
+        client = self._client(data, job.guard)
+        if client is not None:
+            with client:
+                try:
+                    job.ask_model(client)
+                except Exception as exc:
+                    model_error = safe_detail(exc)
+                request = self._request_view(client, job, sent=True)
+
+        try:
+            job.assign()
+        except Exception as exc:
+            raise ApiError(502, f"Vault error: {safe_detail(exc)}") from None
+
+        warnings: list[str] = []
+        rewrites = job.rewrites(warnings.append)
+        view: dict[str, Any] = {
+            "applied": False,
+            "vault": job.vault.name,
+            "request": request,
+            "model_error": model_error,
+            "requests_blocked": job.guard.wire_secrets_sent,
+            "warnings": [w.replace(str(self.scan.root) + os.sep, "") for w in warnings],
+        }
+        self.plan = Plan(job, rewrites, view)
+        view["plan_id"] = self.plan.id
+        view["files"] = [self._file_diff(path, content) for path, content in rewrites.items()]
+        return self.state()
+
+    def _file_diff(self, path: str, content: str) -> dict[str, Any]:
+        assert self.plan is not None
+        findings = self.scan.findings
+        rows = _diff_rows(
+            redact_snippet(self.plan.originals[path], findings),
+            redact_snippet(content, findings),
+            _is_dotenv(Path(path).name),
+        )
+        # Another encoding of a secret elsewhere in the file would survive the redaction.
+        withheld = self.outbound.contains_secret("\n".join(row[3] for row in rows))
+        return {
+            "file": self._relative(path),
+            "handles": [f.handle for f in self.plan.job.rewritable if f.file_path == path],
+            "rows": [] if withheld else rows,
+            "withheld": withheld,
+        }
+
+    def apply(self, data: dict[str, Any]) -> dict[str, Any]:
+        """Store the old values, write the previewed files and sign a receipt."""
+        plan = self.plan
+        if plan is None or _text(data, "plan_id") != plan.id:
+            raise ApiError(409, "This preview is out of date. Preview the sweep again.")
+        for path, original in plan.originals.items():
+            if not Path(path).is_file() or read_source(Path(path)) != original:
+                self.plan = None
+                raise ApiError(409, "A file changed since the preview. Preview the sweep again.")
+
+        key = load_signing_key()
+        job = plan.job
+        try:
+            job.store()
+        except Exception as exc:
+            detail = safe_detail(exc)
+            raise ApiError(502, f"Vault error, no code was changed: {detail}") from None
+        remaining = {f.handle for f in job.apply(plan.rewrites)}
+
+        self.replaced |= {f.handle for f in job.rewritable} - remaining
+        self.scan.in_tree = {
+            h for h in self.scan.in_tree if h not in {f.handle for f in job.rewritable}
+        } | remaining
+        self.job, self.plan = job, None
+        self.applied = {**plan.view, "applied": True, "plan_id": None}
+        self.results, self.check_log, self.checked_at = {}, [], None
+        # Keys are not rotated yet, so nothing is claimed about them until a check is run.
+        job.write_receipt({}, key, "local-dev-key")
+        self._find_docs()
+        return self.state()
+
+    def _find_docs(self) -> None:
+        """Look up revocation docs for providers without a built-in console link."""
+        for provider in {f.provider for f in self.scan.findings}:
+            if get_console_url(provider) or provider in self.docs:
+                continue
+            try:
+                found = lookup_revocation_docs_sync(provider)
+            except ValueError:
+                continue
+            if found and isinstance(found.url, str) and found.url.startswith("https://"):
+                self.docs[provider] = {"url": found.url, "title": str(found.title or found.url)}
+
+    def check(self, data: dict[str, Any]) -> dict[str, Any]:
+        """Deterministic Check. Updates the receipt once no secret is left to rewrite."""
+        vault = self._vault_name(data)
+        if not self.scan.findings:
+            raise ApiError(409, "There are no findings to check.")
+        job = self.job
+        if job is None or job.vault.name != vault:
+            job = self._new_job(vault)
+        key = load_signing_key()
+        if not job.env_vars:
+            try:
+                job.assign()
+            except Exception as exc:
+                raise ApiError(502, f"Vault error: {safe_detail(exc)}") from None
+
+        log: list[dict[str, Any]] = []
+        current: dict[str, str] = {}
+        started: dict[int, tuple[float, dict[str, Any]]] = {}
+
+        def on_key(f: Finding, old: str, new: str | None) -> None:
+            for part in (new or "").split(":"):
+                self._protect(part)
+            self._protect(new)
+            current.update(handle=f.handle, old=old.split(":")[0] if f.provider == "aws" else old)
+
+        def on_request(request: httpx.Request) -> None:
+            is_old = any(current["old"] in value for value in request.headers.values())
+            entry = {
+                "handle": current["handle"],
+                "key": "old" if is_old else "new",
+                "method": request.method,
+                "url": f"https://{request.url.host}{request.url.path}",
+                "http_code": None,
+                "ms": None,
+                "at": _now(),
+            }
+            log.append(entry)
+            started[id(request)] = (time.perf_counter(), entry)
+
+        def on_response(response: httpx.Response) -> None:
+            begun, entry = started.pop(id(response.request))
+            entry["http_code"] = response.status_code
+            entry["ms"] = round((time.perf_counter() - begun) * 1000)
+
+        hooks: dict[str, list[Callable[..., Any]]] = {
+            "request": [on_request],
+            "response": [on_response],
+        }
+        try:
+            with httpx.Client(timeout=15.0, event_hooks=hooks) as client:
+                results = job.check(client, on_key=on_key)
+        except RuntimeError as exc:
+            raise ApiError(502, f"Vault error: {safe_detail(exc)}") from None
+
+        self.job, self.results, self.check_log = job, results, log
+        self.checked_at = _now()
+        still_to_rewrite = [f for f in job.rewritable if f.handle in self.scan.in_tree]
+        if not still_to_rewrite:
+            job.write_receipt(results, key, "local-dev-key")
+        return {**self.state(), "receipt_written": not still_to_rewrite}
+
+    # --- prompt to copy, and the optional T3 Code handoff ---
+
+    def _target(self, data: dict[str, Any]) -> t3.Target:
+        kind = _text(data, "kind", 20) or "local"
+        project = _text(data, "project")
+        return t3.Target(
+            kind=kind,
+            label=_text(data, "label", 100) or "",
+            environment_id=t3.local_environment_id()
+            if kind == "local"
+            else _text(data, "environment_id", 200),
+            ssh_host=_text(data, "ssh_host", 255),
+            project=project or (str(self.scan.root) if kind == "local" else "."),
+        )
+
+    def _chosen(self, data: dict[str, Any]) -> list[Finding]:
+        handles = data.get("handles")
+        if handles is None:
+            return self.scan.findings
+        if not isinstance(handles, list):
+            raise ApiError(400, "Invalid handles.")
+        chosen = [f for f in self.scan.findings if f.handle in handles]
+        if not chosen:
+            raise ApiError(404, "No such finding.")
+        return chosen
+
+    def _t3_prompt(self, findings: list[Finding]) -> str:
+        words = {"live": "still live", "revoked": "revoked", "unknown": "unknown"}
+        statuses = {
+            handle: words.get(r.old_key_status, "unknown")
+            + (f" (HTTP {r.old_http_code})" if r.old_http_code else "")
+            for handle, r in self.results.items()
+        }
+        return t3.build_prompt(
+            findings, self._env_vars(), statuses, self.outbound, self.scan.root
+        )
+
+    def t3_environments(self) -> dict[str, Any]:
+        return {**t3.list_environments(self.outbound), "project": str(self.scan.root)}
+
+    def t3_threads(self, data: dict[str, Any]) -> dict[str, Any]:
+        return {"threads": t3.list_threads(self._target(data), self.outbound)}
+
+    def t3_prompt(self, data: dict[str, Any]) -> dict[str, Any]:
+        """The prompt, and the draft link for the chosen target."""
+        prompt = self._t3_prompt(self._chosen(data))
+        repo = t3.github_repo(origin_url(self.path))
+        link = t3.draft_link(self._target(data), prompt, _text(data, "thread_id", 200), repo)
+        return {"prompt": prompt, "deep_link": link, "length": len(prompt), "raw_secrets": 0}
+
+    def t3_send(self, data: dict[str, Any]) -> dict[str, Any]:
+        """Send the prompt. The text is always built here, never taken from the request."""
+        findings = self._chosen(data)
+        names = ", ".join(f.handle for f in findings[:3]) + ("..." if len(findings) > 3 else "")
+        return t3.send(
+            self._target(data),
+            self._t3_prompt(findings),
+            self.outbound,
+            thread_id=_text(data, "thread_id", 200),
+            title=f"Ashline: finish cleanup of {names}",
+            worktree=_text(data, "worktree", 200),
+            repo=t3.github_repo(origin_url(self.path)),
+        )
+
+
+# --- HTTP -----------------------------------------------------------------------------------
+
+
+def _query(raw: str) -> dict[str, Any]:
+    data: dict[str, Any] = {k: v[0] for k, v in parse_qs(raw).items()}
+    handles = parse_qs(raw).get("handle")
+    if handles:
+        data["handles"] = handles
+    return data
+
+
+class _Handler(BaseHTTPRequestHandler):
+    server: UIServer
+    server_version = "Ashline"
+    sys_version = ""
+    timeout = 30
+
+    def log_message(self, format: str, *args: Any) -> None:
+        pass
+
+    def _send(self, status: int, body: bytes, content_type: str) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        for name, value in _SECURITY_HEADERS.items():
+            self.send_header(name, value)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _send_json(self, status: int, data: dict[str, Any]) -> None:
+        text = json.dumps(data)
+        if self.server.session.outbound.contains_secret(text):
+            status = 500
+            text = json.dumps({"error": "Leak Guard withheld this response: it held a secret."})
+        self._send(status, text.encode(), "application/json; charset=utf-8")
+
+    def send_error(
+        self, code: int, message: str | None = None, explain: str | None = None
+    ) -> None:
+        self._send(code, b'{"error": "Bad request."}', "application/json; charset=utf-8")
+
+    def _dispatch(self) -> None:
+        try:
+            body = self._read_body()
+            self._check_request()
+            self._route(body)
+        except ApiError as exc:
+            self._send_json(exc.status, {"error": str(exc)})
+        except (t3.T3Error, SweepError, LLMError, WireLeakError) as exc:
+            self._send_json(400, {"error": str(exc)})
+        except ConnectionError:
+            pass
+        except Exception as exc:
+            # Only the type: a message could quote file contents or a vault reply.
+            self._send_json(500, {"error": f"Internal error ({type(exc).__name__})."})
+
+    do_GET = do_HEAD = do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = _dispatch
+
+    def _read_body(self) -> bytes:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        if not 0 <= length <= _MAX_BODY:
+            raise ApiError(413 if length > 0 else 400, "The request body is too large or invalid.")
+        # Read even when the request is about to be refused, so the reply is not lost to a reset.
+        return self.rfile.read(length)
+
+    def _check_request(self) -> None:
+        """DNS rebinding and cross-site request defences."""
+        port = self.server.server_port
+        hosts = (f"{HOST}:{port}", f"localhost:{port}")
+        host = self.headers.get_all("Host") or []
+        if len(host) != 1 or host[0] not in hosts:
+            raise ApiError(403, "Unexpected Host header.")
+        path = urlsplit(self.path).path
+        if self.command in ("GET", "HEAD") and not path.startswith("/api/"):
+            return
+        origins = self.headers.get_all("Origin") or []
+        if any(origin not in [f"http://{h}" for h in hosts] for origin in origins):
+            raise ApiError(403, "Cross-origin request refused.")
+        if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
+            raise ApiError(403, "Cross-site request refused.")
+        # The T3 Code reads need the token as well: they run t3 or ssh.
+        if self.command not in ("GET", "HEAD") or path.startswith("/api/t3/"):
+            token = self.headers.get("X-Ashline-Token") or ""
+            if not hmac.compare_digest(token.encode(), self.server.session.token.encode()):
+                raise ApiError(403, "Missing or wrong session token. Reload the page.")
+
+    def _route(self, body: bytes) -> None:
+        session = self.server.session
+        url = urlsplit(self.path)
+        if self.command in ("GET", "HEAD"):
+            if url.path == "/":
+                page = _asset("index.html").replace(b"__ASHLINE_TOKEN__", session.token.encode())
+                self._send(200, page, "text/html; charset=utf-8")
+                return
+            if url.path in _STATIC:
+                name, content_type = _STATIC[url.path]
+                self._send(200, _asset(name), content_type)
+                return
+            query = _query(url.query)
+            reads: dict[str, Callable[[], dict[str, Any]]] = {
+                "/api/state": session.state,
+                "/api/receipt": session.receipt,
+                "/api/t3/environments": session.t3_environments,
+                "/api/t3/threads": lambda: session.t3_threads(query),
+                "/api/t3/prompt": lambda: session.t3_prompt(query),
+            }
+            if url.path in reads:
+                self._send_json(200, reads[url.path]())
+                return
+            raise ApiError(404, "Not found.")
+
+        if self.command != "POST":
+            raise ApiError(405, "Method not allowed.")
+        actions: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
+            "/api/scan": session.rescan,
+            "/api/guard": session.inspect,
+            "/api/sweep/preview": session.preview,
+            "/api/sweep/apply": session.apply,
+            "/api/check": session.check,
+            "/api/t3/send": session.t3_send,
+        }
+        if url.path not in actions:
+            raise ApiError(404, "Not found.")
+        if self.headers.get_content_type() != "application/json":
+            raise ApiError(415, "Send JSON.")
+        try:
+            data = json.loads(body or b"{}")
+        except (ValueError, RecursionError):
+            data = None
+        if not isinstance(data, dict):
+            raise ApiError(400, "Send a JSON object.")
+        if not session.lock.acquire(blocking=False):
+            raise ApiError(409, "Another action is still running.")
+        try:
+            result = actions[url.path](data)
+        finally:
+            session.lock.release()
+        self._send_json(200, result)
+
+
+@functools.cache
+def _asset(name: str) -> bytes:
+    return resources.files("ashline").joinpath("static", name).read_bytes()
+
+
+class UIServer(ThreadingHTTPServer):
+    daemon_threads = True
+    # On Windows this option would let a second process take over the port.
+    allow_reuse_address = os.name != "nt"
+
+    def __init__(self, session: Session, port: int) -> None:
+        self.session = session
+        super().__init__((HOST, port), _Handler)
+
+    @property
+    def url(self) -> str:
+        return f"http://{HOST}:{self.server_port}/"
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        # The default prints a traceback, which is only noise for a dropped connection.
+        pass
+
+
+def create_server(session: Session, port: int | None = None) -> UIServer:
+    """Listen on 127.0.0.1. A busy port is an error only if the caller chose it."""
+    try:
+        return UIServer(session, port or DEFAULT_PORT)
+    except OSError as exc:
+        if port is not None or exc.errno != errno.EADDRINUSE:
+            raise
+    return UIServer(session, 0)
