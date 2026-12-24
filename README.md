@@ -1,0 +1,280 @@
+# Ashline
+
+> Find leaked keys, move them out of your code, and check with the provider that the old ones are revoked.
+
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
+Replacing a leaked key in code does not turn the key off. Ashline handles both halves:
+
+1. **Finds** leaked secrets in your commits with [gitleaks](https://github.com/gitleaks/gitleaks).
+2. **Rewrites** the code to read environment variables. The rewrite is built in. A model is optional, and it only sees handles such as `SEC-001`.
+3. **Stores** the old values in your vault, so nothing breaks before you rotate.
+4. **Checks** each old key against the provider's API (the Deterministic Check).
+5. **Signs** a receipt that a pull request can be gated on (the PR Gate).
+
+You still revoke the keys yourself, in the provider's console. Ashline tells you where, and whether it worked.
+
+**Status: beta.** Scanning, rewriting, the local vault and signed receipts are tested with the real tools. Everything that talks to an outside service is tested only against mocks so far. See [Testing status](#testing-status).
+
+## Install
+
+Requires Python 3.11+ and [gitleaks](https://github.com/gitleaks/gitleaks) 8.x on `PATH`.
+
+```bash
+pip install git+https://github.com/martinezeth/ashline
+
+# with AWS Secrets Manager support
+pip install 'ashline[aws] @ git+https://github.com/martinezeth/ashline'
+```
+
+Do not run `pip install ashline`: that name on PyPI belongs to an unrelated project.
+
+## Quickstart
+
+```bash
+# 1. Look for leaked secrets
+ashline scan .
+
+# 2. Rewrite, store, pause while you rotate, check the old keys, sign a receipt
+ashline sweep . --no-llm
+
+# 3. Verify the receipt
+ashline verify
+
+# Or do all of it in a local web UI
+ashline ui .
+```
+
+## Commands
+
+| Command | What it does |
+|---------|--------------|
+| `ashline scan [PATH]` | Find leaked secrets in commits. `--staged` scans staged changes, `--log-opts` limits the commit range, `--json` prints JSON |
+| `ashline sweep [PATH]` | Rewrite, store, check and sign. `--vault`, `--provider`, `--model`, `--base-url`, `--no-llm`, `--no-verify`, `--yes` |
+| `ashline verify` | Verify a receipt. `--receipt`, `--pubkey`, `--fail-on-unverified`, `--report FILE`, `--json` |
+| `ashline ui [PATH]` | Open the local web UI. `--port`, `--no-open`, `--vault` |
+| `ashline keygen` | Create a signing keypair. `--out-dir`, `--key-id`, `--force` |
+
+JSON output holds handles, fingerprints, locations and statuses, never a detected value.
+
+### Exit codes
+
+| Command | 0 | 1 | 2 |
+|---------|---|---|---|
+| `scan` | No secrets found | Secrets found | Could not run: invalid path or gitleaks failure |
+| `sweep` | No old key is known to be live | An old key is still live | Could not run: invalid path, vault, or signing key |
+| `verify` | Signature valid and every old key revoked | Anything else, including a missing receipt | Invalid command-line options |
+
+`sweep` exits 0 when a key's status is unknown, for example with `--no-verify`, and lists those keys as not proven revoked. Use `ashline verify` when you need proof.
+
+## How a sweep works
+
+```mermaid
+flowchart LR
+  A[gitleaks] --> B[Handles: SEC-001]
+  B -->|redacted code| C[Your model, optional]
+  C -->|Leak Guard scans each request| D[Code rewrite]
+  B -->|old value| E[Vault: .env / 1Password / AWS]
+  E --> F[Deterministic Check]
+  F --> G[Signed receipt]
+  G --> H[PR Gate]
+```
+
+- **Scan.** gitleaks reads the repository's commits. Uncommitted changes are not scanned, except staged ones with `scan --staged`.
+- **Store.** Each old value goes into the vault and is read back before any code changes. Existing entries are never overwritten: a numbered name such as `GITHUB_TOKEN_2` is used instead.
+- **Rewrite.** Each hardcoded value becomes an environment variable lookup in the file's language. A model's suggestion is used only if it is a plain lookup. JSON, TOML and unrecognised files get a `${VAR}` placeholder and a warning, because most loaders do not expand it.
+- **Rotate.** Ashline prints the provider's console link and waits. Skip the pause with `--yes`. Put the new key in the vault to have it checked too.
+- **Check and sign.** Results go into `.ashline/receipt.json` and `.ashline/receipt.md`.
+
+### Git history
+
+**Rewriting code does not remove a secret from git history.** Anyone with the repository can still read it in old commits. Revoking the key is what actually kills it. To clean the history as well, use [git-filter-repo](https://github.com/newren/git-filter-repo) or [BFG Repo-Cleaner](https://rtyley.github.io/bfg-repo-cleaner/) after you revoke. Clones and forks made earlier keep the old commits.
+
+## Deterministic Check
+
+The Deterministic Check sends each old key to its matched provider in a read-only request and reads the answer. No model is involved. The table shows the rules Ashline applies. They are tested with mocked replies, not yet with real keys.
+
+| Provider | Request | Revoked | Live |
+|----------|---------|---------|------|
+| GitHub | `GET /user` | 401 | 200 |
+| Stripe | `GET /v1/balance` | 401 | 200 |
+| OpenAI | `GET /v1/models` | 401 | 200 |
+| Anthropic | `GET /v1/models` | 401 | 200 |
+| AWS IAM | `sts:GetCallerIdentity` | 403 with `InvalidClientTokenId` | 200 |
+| Slack | `POST auth.test` | `ok:false` with `invalid_auth`, `token_revoked`, `token_expired` or `account_inactive` | `ok:true` |
+
+- **401 or a provider-specific invalid-token reply** means revoked.
+- **HTTP 403 does not prove revocation.** A live key that lacks a permission or scope also gets 403. Apart from the AWS reply above, 403 is recorded as `unknown`.
+- **Everything else is `unknown`**: rate limits, server errors, timeouts. Unknown is never counted as revoked.
+
+Some keys cannot be judged and stay `unknown`: AWS keys found without their other half, temporary `ASIA` keys, Slack webhooks and app tokens, Stripe publishable keys, Anthropic admin and OAuth tokens, and `sk-` keys not recognisably issued by OpenAI. Providers outside this table have no check.
+
+An old key that still works is reported as an **Unrevoked Key** (**Old Key Still Live**).
+
+### Optional: revocation docs from Exa (beta)
+
+For providers without a built-in console link, set `EXA_API_KEY` and Ashline looks up the provider's revocation page through the Exa API. Only the provider's name is sent.
+
+## Threat model
+
+**Leak Guard** is a hook on Ashline's requests to your model. It scans the URL, headers and body of each request, and blocks the request if it holds a detected secret.
+
+It catches a detected secret in raw, URL-encoded, JSON or unicode-escaped, HTML-escaped, base64 and hex form, including nested encodings and line-wrapped base64.
+
+It does not catch:
+
+- Secrets gitleaks did not find. A few lines of code around each finding are sent to the model, and an undetected secret there would be sent too. `.env` files are never sent.
+- A secret that was encrypted, split into pieces or otherwise transformed.
+- Traffic from other programs, such as your editor or a coding agent.
+
+Also by design:
+
+- The Deterministic Check sends each key to its provider. That is how it works, and Leak Guard does not cover it.
+- Old values sit in your vault until you replace them. The local vault is a plain-text `.env` file, added to `.gitignore`.
+- Use `--no-llm` to send no code to any model.
+
+## Local UI
+
+```bash
+ashline ui .                 # http://127.0.0.1:4319
+ashline ui . --port 5000 --no-open
+```
+
+The UI runs the same engine as the CLI: findings and redacted diffs, the Leak Guard request inspector, the Deterministic Check, and the receipt with a preview of the PR comment. A sweep is previewed first, and nothing is written until you apply it.
+
+The **Rewriter** picker always starts on **Deterministic (no LLM)**, even when an API key or `ASHLINE_PROVIDER` is set. You can pick an LLM for messy rewrites. **Copy prompt** gives you a redacted cleanup prompt for any coding agent.
+
+- It listens on `127.0.0.1` only. If port 4319 is busy, a free port is chosen. A port you pass with `--port` is never swapped.
+- It checks the `Host` header against DNS rebinding, and changes need a same-origin request with a token created for that session.
+- Responses never contain a detected secret. Every JSON response goes through Leak Guard before it is sent.
+- Other programs running as you on this computer can still reach it.
+
+## Optional: Send to T3 Code (beta)
+
+Ashline does not need T3 Code. Scan, sweep, verify and the UI all work without it. Without `t3` on `PATH`, the UI leads with **Copy prompt** and shows T3 Code only as a small optional link.
+
+If you use [T3 Code](https://github.com/pingdotgg/t3code), the UI can hand it a finding. The prompt has handles, file locations, providers, environment variable names and check results. It tells the agent not to read `.env` files or search git history for keys. If Leak Guard finds a detected secret in the prompt, nothing is sent.
+
+| Environment | How Ashline reaches it |
+|-------------|------------------------|
+| This computer | Runs `t3 thread list`, `start` or `send` with the prompt on stdin |
+| Linked or custom, with an SSH host | Runs the same commands there over `ssh`. It needs key-based login, because password prompts are off |
+| Linked or custom, without an SSH host | Opens a `t3code://` draft, or copies the prompt |
+
+Linked environments come from `t3 environment list`. The `t3 thread` command only talks to the server on its own machine, which is why other machines need SSH.
+
+Links only fill in a draft, and you press send. A link to an existing thread needs the environment ID and thread ID. A new-thread link cannot choose the environment, so pick it in T3 Code.
+
+If `t3` is missing or a send fails, you still get the prompt to copy and the link.
+
+## Optional: bring your own model (beta)
+
+The built-in rewrite needs no model. The UI uses it unless you pick a provider. `ashline sweep` asks a model unless you pass `--no-llm`.
+
+| Provider | Key | Default model |
+|----------|-----|---------------|
+| OpenAI | `OPENAI_API_KEY` | `gpt-4.1` |
+| Anthropic | `ANTHROPIC_API_KEY` | `claude-sonnet-5-5` |
+| Google Gemini | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | `gemini-3.6-flash` |
+| xAI | `XAI_API_KEY` | `grok-4` |
+| OpenAI-compatible (Ollama, LM Studio, vLLM, OpenRouter) | `ASHLINE_API_KEY`, if needed | Set `ASHLINE_BASE_URL` and a model |
+
+Override with `--provider`, `--model` and `--base-url`, or `ASHLINE_PROVIDER`, `ASHLINE_MODEL` and `ASHLINE_BASE_URL`. If the model fails, Ashline falls back to its built-in rewrite.
+
+## Vaults
+
+| Vault | Flag | Notes |
+|-------|------|-------|
+| `.env` file | `--vault local` | In the repository root. New files are readable only by you |
+| 1Password (beta) | `--vault 1password` | Uses the `op` CLI and a vault named `ashline`. Values go in on stdin |
+| AWS Secrets Manager (beta) | `--vault aws` | Uses your AWS credentials. Needs `boto3`, see [Install](#install) |
+
+## Signed receipts
+
+```json
+{
+  "schema_version": "1.0",
+  "receipt_id": "ash_01j...",
+  "event_type": "leak",
+  "repo": "org/repo",
+  "commit_sha": "abc1234",
+  "timestamp_utc": "2026-12-18T19:04:12Z",
+  "wire_secrets_sent": 0,
+  "findings": [
+    {
+      "handle": "SEC-001",
+      "provider": "github",
+      "fingerprint": "hmac-sha256:...",
+      "vault": "local",
+      "env_var": "GITHUB_TOKEN",
+      "old_key_status": "revoked",
+      "old_http_code": 401,
+      "new_key_status": "unknown",
+      "new_http_code": null,
+      "agent_claim_verified": true
+    }
+  ],
+  "signature": { "alg": "ed25519", "key_id": "local-dev-key", "sig": "..." }
+}
+```
+
+`wire_secrets_sent` counts model requests that Leak Guard blocked. `ashline verify` needs a valid Ed25519 signature, a count of 0, and `revoked` for every old key. `--fail-on-unverified` also fails when a replacement key was checked and does not work.
+
+A receipt shows what the holder of the signing key recorded at that time. It is only as trustworthy as that key.
+
+The keypair is `~/.config/ashline/ashline.pem` (private, mode `0600`) and `ashline.pub`. It is created on first use and then reused.
+
+## GitHub Action: PR Gate (beta)
+
+The Action has not run in a real workflow yet, and `@v1` works only once that tag is published.
+
+Commit `.ashline/receipt.json` with your fix, then add:
+
+```yaml
+name: Ashline PR Gate
+on: pull_request
+
+permissions:
+  contents: read
+  pull-requests: write # to post the comment
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: martinezeth/ashline@v1
+        with:
+          receipt-path: .ashline/receipt.json
+          public-key: ${{ vars.ASHLINE_PUBLIC_KEY }}
+          fail-on-unverified: "true"
+```
+
+The PR Gate verifies the receipt and posts the result as a comment. With `fail-on-unverified: "true"`, the default, a bad receipt fails the check. Make the check required to block merging.
+
+- Put the public key's PEM text in a repository variable. With a path inside the repository, a pull request could replace the key and sign its own receipt.
+- The gate does not check that the receipt was made for this pull request's commit. Compare the commit shown in the comment.
+- Pull requests from forks get no comment, because their token is read-only.
+
+## Testing status
+
+No integration with an outside account or service has been verified live. "Mocked" means the tests check what Ashline sends and how it handles replies written by hand, so a difference in the real service would not be caught.
+
+| Part | Tested with | Live-verified |
+|------|-------------|---------------|
+| Scan, built-in rewrite, `.env` vault | Real gitleaks and git on temporary repositories | Not applicable, runs locally |
+| Receipts and `ashline verify` | Real Ed25519 keys, including tampered receipts | Not applicable, runs locally |
+| Local UI server | Real HTTP requests on `127.0.0.1`, including bad `Host`, `Origin` and token. Page behaviour in the browser is checked by hand | Not applicable, runs locally |
+| Deterministic Check: GitHub, Stripe, OpenAI, Anthropic, AWS IAM, Slack | Mocked HTTP replies | No |
+| LLMs: OpenAI, Anthropic, Gemini, xAI, OpenAI-compatible | Mocked HTTP replies. Default model names are not checked with the providers, and no local server such as Ollama has been tried | No |
+| 1Password vault | Mocked `op` command | No |
+| AWS Secrets Manager vault | Mocked `boto3` client | No |
+| Exa lookup | Mocked HTTP replies | No |
+| GitHub Action | One static check that inputs are never pasted into its scripts. The `ashline verify` command it runs is tested | No |
+| T3 Code handoff | Mocked `t3` and `ssh` commands. Links are checked as text, not opened | No |
+
+Before you rely on a beta integration, try it with a key or account you can afford to lose.
+
+## License
+
+[Apache-2.0](LICENSE)
