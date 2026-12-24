@@ -131,7 +131,7 @@ Also by design:
 
 - The Deterministic Check sends each key to its provider. That is how it works, and Leak Guard does not cover it.
 - Old values sit in your vault until you replace them. The local vault is a plain-text `.env` file, added to `.gitignore`.
-- Use `--no-llm` to send no code to any model.
+- Use `--no-llm` to send no code to any model, even if LLM settings are present.
 
 ## Local UI
 
@@ -169,17 +169,29 @@ If `t3` is missing or a send fails, you still get the prompt to copy and the lin
 
 ## Optional: bring your own model (beta)
 
-The built-in rewrite needs no model. The UI uses it unless you pick a provider. `ashline sweep` asks a model unless you pass `--no-llm`.
+The built-in rewrite needs no model, and it is the default for `ashline sweep` and the UI. A model is used only when you turn one on with `--provider`, `--base-url`, `ASHLINE_PROVIDER` or `ASHLINE_BASE_URL`.
 
-| Provider | Key | Default model |
-|----------|-----|---------------|
-| OpenAI | `OPENAI_API_KEY` | `gpt-4.1` |
-| Anthropic | `ANTHROPIC_API_KEY` | `claude-sonnet-5-5` |
-| Google Gemini | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | `gemini-3.6-flash` |
-| xAI | `XAI_API_KEY` | `grok-4` |
-| OpenAI-compatible (Ollama, LM Studio, vLLM, OpenRouter) | `ASHLINE_API_KEY`, if needed | Set `ASHLINE_BASE_URL` and a model |
+Ashline does not hardcode a default model for any provider. Whenever a model is turned on, you must name it with `--model` or `ASHLINE_MODEL`. If it is missing, `ashline sweep` stops with an error before changing any file, and the UI refuses the request.
 
-Override with `--provider`, `--model` and `--base-url`, or `ASHLINE_PROVIDER`, `ASHLINE_MODEL` and `ASHLINE_BASE_URL`. If the model fails, Ashline falls back to its built-in rewrite.
+| Provider | Key | Model |
+|----------|-----|-------|
+| OpenAI | `OPENAI_API_KEY` | Required: `--model` or `ASHLINE_MODEL` |
+| Anthropic | `ANTHROPIC_API_KEY` | Required: `--model` or `ASHLINE_MODEL` |
+| Google Gemini | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | Required: `--model` or `ASHLINE_MODEL` |
+| xAI | `XAI_API_KEY` | Required: `--model` or `ASHLINE_MODEL` |
+| OpenAI-compatible (Ollama, LM Studio, vLLM, OpenRouter) | `ASHLINE_API_KEY`, if needed | Required, plus `--base-url` or `ASHLINE_BASE_URL` |
+
+```bash
+# Use your own model for the rewrite. Replace <model-id> with the model you want.
+ashline sweep . --provider openai --model <model-id>
+
+# A local OpenAI-compatible server
+ashline sweep . --base-url http://localhost:11434/v1 --model <model-id>
+```
+
+In the UI, the **Rewriter** picker starts on **Deterministic (no LLM)**. If you pick a provider, type its model ID in the model field.
+
+If the model fails, Ashline falls back to its built-in rewrite.
 
 ## Vaults
 
@@ -266,7 +278,7 @@ No integration with an outside account or service has been verified live. "Mocke
 | Receipts and `ashline verify` | Real Ed25519 keys, including tampered receipts | Not applicable, runs locally |
 | Local UI server | Real HTTP requests on `127.0.0.1`, including bad `Host`, `Origin` and token. Page behaviour in the browser is checked by hand | Not applicable, runs locally |
 | Deterministic Check: GitHub, Stripe, OpenAI, Anthropic, AWS IAM, Slack | Mocked HTTP replies | No |
-| LLMs: OpenAI, Anthropic, Gemini, xAI, OpenAI-compatible | Mocked HTTP replies. Default model names are not checked with the providers, and no local server such as Ollama has been tried | No |
+| LLMs: OpenAI, Anthropic, Gemini, xAI, OpenAI-compatible | Mocked HTTP replies. No local server such as Ollama has been tried | No |
 | 1Password vault | Mocked `op` command | No |
 | AWS Secrets Manager vault | Mocked `boto3` client | No |
 | Exa lookup | Mocked HTTP replies | No |

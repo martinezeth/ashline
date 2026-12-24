@@ -270,7 +270,7 @@ function renderShell() {
   $("#btnVault .val").textContent = vault().label;
   $("#btnModel .val").textContent = provider().label;
   $("#modelId").hidden = !S.provider;
-  $("#modelId").placeholder = provider().model;
+  $("#modelId").placeholder = provider().model || "e.g. provider model id";
   $("#baseUrl").hidden = !provider().needs_base_url;
   const face = (id, name, idle, busyText, icon, off) => {
     const b = $(id);
@@ -337,6 +337,7 @@ async function inspect() {
       const data = await api("/api/guard", modelChoice());
       if (mine !== inspection) return;
       dryRequest = data.request;
+      S.error = null;
     } catch (e) {
       if (mine === inspection && !/still running/.test(e.message)) S.error = e.message;
     }
@@ -370,7 +371,7 @@ async function copyPrompt(handle, id) {
 const menus = {};
 function buildMenu(root) {
   const key = root.dataset.sel, btn = $("button", root), ul = $("ul", root);
-  const options = () => key === "vault" ? D.vaults.map(v => [v.id, v.label, v.note]) : providers().map(p => [p.id, p.label, !p.id ? "built in" : p.ready ? p.model : p.id === "openai-compatible" ? "needs a base URL" : `set ${p.key_env}`]);
+  const options = () => key === "vault" ? D.vaults.map(v => [v.id, v.label, v.note]) : providers().map(p => [p.id, p.label, !p.id ? "built in" : p.ready ? p.model || "model ID required" : p.id === "openai-compatible" ? "needs a base URL" : `set ${p.key_env}`]);
   let cur = 0;
   const show = i => { const n = ul.children.length; cur = (i + n) % n; [...ul.children].forEach((li, j) => li.classList.toggle("cur", j === cur)); ul.setAttribute("aria-activedescendant", `${key}-${cur}`); };
   const close = back => { if (ul.hidden) return; ul.hidden = true; btn.setAttribute("aria-expanded", "false"); if (back) btn.focus(); };

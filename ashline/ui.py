@@ -286,7 +286,7 @@ class Session:
             {
                 "id": name,
                 "label": _PROVIDER_LABELS.get(name, name),
-                "model": os.environ.get("ASHLINE_MODEL") or defaults["model"],
+                "model": (os.environ.get("ASHLINE_MODEL") or "").strip(),
                 "key_env": _KEY_ENVS[name][0],
                 "key_present": any(os.environ.get(env) for env in _KEY_ENVS[name]),
                 "needs_base_url": not defaults["base_url"]

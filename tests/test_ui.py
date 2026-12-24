@@ -267,17 +267,18 @@ class TestFlow:
         assert {f["provider"] for f in state["findings"]} == {"github", "stripe"}
         assert all(f["fingerprint"].startswith("hmac-sha256:") for f in state["findings"])
         openai = next(p for p in state["providers"] if p["id"] == "openai")
-        assert openai["key_present"] is True and openai["model"] == "gpt-4.1"
+        assert openai["key_present"] is True and openai["model"] == ""
 
         before = {p.name: p.read_bytes() for p in repo.iterdir() if p.is_file()}
-        inspected = request(server, "POST", "/api/guard", {"provider": "openai"}).json["request"]
+        body = {"provider": "openai", "model": "test-model"}
+        inspected = request(server, "POST", "/api/guard", body).json["request"]
         assert inspected["sent"] is False and inspected["host"] == "api.openai.com"
 
         pay = next(f for f in state["findings"] if f["file_path"] == "pay.py")["handle"]
         edits = [{"handle": pay, "env_var": "PAY_KEY", "snippet": 'os.environ["PAY_KEY"]'}]
         with respx.mock:
             llm = respx.post(LLM_URL).mock(return_value=_model(edits))
-            state = request(server, "POST", "/api/sweep/preview", {"provider": "openai"}).json
+            state = request(server, "POST", "/api/sweep/preview", body).json
         preview = state["preview"]
         assert json.loads(llm.calls[0].request.content) == preview["request"]["body"]
         assert preview["request"]["sent"] and not preview["request"]["blocked"]
@@ -343,7 +344,7 @@ class TestFlow:
     def test_model_failure_falls_back(self, server: UIServer) -> None:
         with respx.mock:
             respx.post(LLM_URL).mock(return_value=httpx.Response(500, text=GH))
-            body = {"provider": "openai"}
+            body = {"provider": "openai", "model": "test-model"}
             preview = request(server, "POST", "/api/sweep/preview", body).json["preview"]
         assert "HTTP 500" in preview["model_error"] and preview["files"]
 
@@ -477,3 +478,28 @@ class TestT3Endpoints:
         reply = request(server, "POST", "/api/t3/send").json
         assert reply["sent"] is False and reply["prompt"]
         assert reply["deep_link"].startswith("t3code://new?")
+
+
+class TestModelRequired:
+    @pytest.mark.parametrize(
+        "body", [{"provider": "openai"}, {"provider": "openai", "model": "  "}]
+    )
+    def test_provider_without_model_is_refused(
+        self, server: UIServer, repo: Path, monkeypatch: pytest.MonkeyPatch, body: dict[str, str]
+    ) -> None:
+        monkeypatch.delenv("ASHLINE_MODEL", raising=False)
+        before = {p.name: p.read_bytes() for p in repo.iterdir() if p.is_file()}
+        for path in ("/api/guard", "/api/sweep/preview"):
+            reply = request(server, "POST", path, body)
+            assert reply.status == 400
+            assert "--model (or ASHLINE_MODEL) is required" in reply.json["error"]
+        assert {p.name: p.read_bytes() for p in repo.iterdir() if p.is_file()} == before
+
+    def test_provider_list_carries_no_default_model(
+        self, server: UIServer, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("ASHLINE_MODEL", raising=False)
+        state = request(server, "GET", "/api/state").json
+        assert all(p["model"] == "" for p in state["providers"])
+        script = request(server, "GET", "/static/app.js").text
+        assert '"e.g. provider model id"' in script

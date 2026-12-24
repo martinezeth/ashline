@@ -235,7 +235,7 @@ class TestSweepWithLLM:
         ]
         with respx.mock:
             llm = respx.post(f"{self.URL}/chat/completions").mock(return_value=self._reply(edits))
-            result = _sweep(repo, "--no-verify", "--base-url", self.URL)
+            result = _sweep(repo, "--no-verify", "--base-url", self.URL, "--model", "test-model")
         assert result.exit_code == 0, result.output
         sent = llm.calls[0].request.content.decode()
         assert "header = " in sent and "SEC-002" in sent
@@ -252,8 +252,65 @@ class TestSweepWithLLM:
         _commit(repo)
         with respx.mock:
             respx.post(f"{self.URL}/chat/completions").mock(return_value=httpx.Response(500))
-            result = _sweep(repo, "--no-verify", "--base-url", self.URL)
+            result = _sweep(repo, "--no-verify", "--base-url", self.URL, "--model", "test-model")
         assert result.exit_code == 0 and "HTTP 500" in result.output
+        assert (repo / "a.py").read_text() == 'import os\n\nk = os.environ["GITHUB_TOKEN"]\n'
+
+
+
+@needs_gitleaks
+class TestDeterministicByDefault:
+    def _leaky(self, repo: Path) -> None:
+        (repo / "a.py").write_text(f'k = "{GH}"\n')
+        _commit(repo)
+
+    def test_sweep_without_llm_settings_calls_no_model(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._leaky(repo)
+        # An API key alone never turns a model on.
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-used")
+        with respx.mock(assert_all_called=False) as router:
+            anything = router.route().mock(return_value=httpx.Response(500))
+            result = _sweep(repo, "--no-verify")
+        assert result.exit_code == 0, result.output
+        assert not anything.called
+        assert "LLM" not in result.output
+        assert (repo / "a.py").read_text() == 'import os\n\nk = os.environ["GITHUB_TOKEN"]\n'
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            ["--provider", "openai"],
+            ["--provider", "anthropic"],
+            ["--base-url", "http://llm.test/v1"],
+            ["--model", "test-model"],
+        ],
+    )
+    def test_llm_without_model_or_provider_stops_before_changes(
+        self, repo: Path, args: list[str]
+    ) -> None:
+        self._leaky(repo)
+        before = {p.name: p.read_bytes() for p in repo.iterdir() if p.is_file()}
+        result = _sweep(repo, "--no-verify", *args)
+        assert result.exit_code == 2, result.output
+        assert "LLM configuration error" in result.output
+        assert {p.name: p.read_bytes() for p in repo.iterdir() if p.is_file()} == before
+        assert not (repo / ".ashline").exists()
+
+    def test_env_provider_without_model_is_an_error(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._leaky(repo)
+        monkeypatch.setenv("ASHLINE_PROVIDER", "xai")
+        result = _sweep(repo, "--no-verify")
+        assert result.exit_code == 2
+        assert "--model (or ASHLINE_MODEL) is required" in result.output
+
+    def test_no_llm_overrides_llm_settings(self, repo: Path) -> None:
+        self._leaky(repo)
+        result = _sweep(repo, "--no-verify", "--no-llm", "--provider", "openai")
+        assert result.exit_code == 0, result.output
         assert (repo / "a.py").read_text() == 'import os\n\nk = os.environ["GITHUB_TOKEN"]\n'
 
 

@@ -11,33 +11,35 @@ import httpx
 
 from ashline.wire import LeakGuard
 
+# No provider has a default model: the caller must name one explicitly.
 PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
     "openai": {
         "base_url": "https://api.openai.com/v1",
-        "model": "gpt-4.1",
         "key_env": "OPENAI_API_KEY",
     },
     "anthropic": {
         "base_url": "https://api.anthropic.com",
-        "model": "claude-sonnet-5-5",
         "key_env": "ANTHROPIC_API_KEY",
     },
     "gemini": {
         "base_url": "https://generativelanguage.googleapis.com/v1beta",
-        "model": "gemini-3.6-flash",
         "key_env": "GEMINI_API_KEY",
     },
     "xai": {
         "base_url": "https://api.x.ai/v1",
-        "model": "grok-4",
         "key_env": "XAI_API_KEY",
     },
     "openai-compatible": {
         "base_url": "",
-        "model": "default",
         "key_env": "",
     },
 }
+
+MISSING_MODEL = (
+    "--model (or ASHLINE_MODEL) is required when an LLM provider is set; "
+    "Ashline does not hardcode default models."
+)
+
 
 SYSTEM_PROMPT = (
     "You are a code rewriter. You receive code snippets where hardcoded secrets "
@@ -97,21 +99,44 @@ def _parse_patch_edits(raw: str) -> list[PatchEdit]:
     return edits
 
 
-def _resolve_provider(
-    provider: str | None, base_url: str | None
-) -> tuple[str, str, str, str]:
-    if provider is None:
-        provider = os.environ.get("ASHLINE_PROVIDER")
-    if base_url is None:
-        base_url = os.environ.get("ASHLINE_BASE_URL")
+def _env(name: str) -> str | None:
+    value = os.environ.get(name, "").strip()
+    return value or None
+
+
+def llm_requested(
+    provider: str | None = None, model: str | None = None, base_url: str | None = None
+) -> bool:
+    """True when the user enabled a BYO LLM through a flag or an ASHLINE_* variable."""
+    return any(
+        (v or "").strip()
+        for v in (
+            provider,
+            model,
+            base_url,
+            os.environ.get("ASHLINE_PROVIDER"),
+            os.environ.get("ASHLINE_MODEL"),
+            os.environ.get("ASHLINE_BASE_URL"),
+        )
+    )
+
+
+def _resolve_provider(provider: str | None, base_url: str | None) -> tuple[str, str, str]:
+    if not (provider or "").strip():
+        provider = _env("ASHLINE_PROVIDER")
+    if not (base_url or "").strip():
+        base_url = _env("ASHLINE_BASE_URL")
 
     if provider is None and base_url:
         provider = "openai-compatible"
 
     if provider is None:
-        provider = "openai"
+        raise LLMError(
+            "No LLM provider selected. Pass --provider or set ASHLINE_PROVIDER "
+            "(or --base-url / ASHLINE_BASE_URL for an OpenAI-compatible server)."
+        )
 
-    provider = provider.lower()
+    provider = provider.strip().lower()
     if provider not in PROVIDER_DEFAULTS:
         raise LLMError(
             f"Unknown provider {provider!r}. Use one of: {', '.join(PROVIDER_DEFAULTS)}"
@@ -132,7 +157,7 @@ def _resolve_provider(
     else:
         api_key = os.environ.get(key_env, "") if key_env else ""
 
-    return provider, base_url, api_key, defaults["model"]
+    return provider, base_url, api_key
 
 
 def _build_openai_body(
@@ -199,13 +224,14 @@ class LLMClient:
         base_url: str | None = None,
         leak_guard: LeakGuard | None = None,
     ) -> None:
-        resolved_provider, resolved_base_url, api_key, default_model = _resolve_provider(
-            provider, base_url
-        )
+        resolved_provider, resolved_base_url, api_key = _resolve_provider(provider, base_url)
+        chosen_model = (model or "").strip() or _env("ASHLINE_MODEL")
+        if not chosen_model:
+            raise LLMError(MISSING_MODEL)
         self._provider = resolved_provider
         self._base_url = resolved_base_url.rstrip("/")
         self._api_key = api_key
-        self._model = model or os.environ.get("ASHLINE_MODEL") or default_model
+        self._model = chosen_model
         self._leak_guard = leak_guard or LeakGuard()
 
         headers: dict[str, str] = {}

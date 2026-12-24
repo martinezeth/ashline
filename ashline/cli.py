@@ -111,10 +111,16 @@ def scan(
 def sweep(
     path: str = typer.Argument(".", help="Repository path to sweep"),
     vault: str = typer.Option("local", "--vault", help="Vault backend: local, 1password, aws"),
-    model: Optional[str] = typer.Option(None, "--model", help="LLM model ID"),
-    provider: Optional[str] = typer.Option(None, "--provider", help="LLM provider"),
+    model: Optional[str] = typer.Option(
+        None, "--model", help="LLM model ID. Required when a BYO LLM provider is used"
+    ),
+    provider: Optional[str] = typer.Option(
+        None, "--provider", help="Optional BYO LLM provider; needs --model"
+    ),
     base_url: Optional[str] = typer.Option(None, "--base-url", help="Custom LLM base URL"),
-    no_llm: bool = typer.Option(False, "--no-llm", help="Deterministic mode without LLM"),
+    no_llm: bool = typer.Option(
+        False, "--no-llm", help="Use only the built-in rewrite, even if LLM settings are present"
+    ),
     key_id: str = typer.Option("local-dev-key", "--key-id", help="Key ID for receipt signing"),
     private_key: Optional[str] = typer.Option(
         None, "--private-key", help="Path to Ed25519 private key PEM"
@@ -132,7 +138,7 @@ def sweep(
         safe_detail,
     )
     from ashline.exa_docs import get_console_url, lookup_revocation_docs_sync
-    from ashline.llm import LLMClient
+    from ashline.llm import LLMClient, llm_requested
     from ashline.receipt import HISTORY_NOTE
 
     if vault not in VAULT_NAMES:
@@ -165,11 +171,17 @@ def sweep(
         if f.handle not in job.in_tree:
             console.print(f"  {f.handle}: only in git history, no file to rewrite")
 
-    if not no_llm and job.rewritable:
+    use_llm = not no_llm and llm_requested(provider, model, base_url)
+    if use_llm and job.rewritable:
         try:
-            with LLMClient(
+            # Configuration errors are reported before any file is touched.
+            client = LLMClient(
                 provider=provider, model=model, base_url=base_url, leak_guard=job.guard
-            ) as client:
+            )
+        except Exception as exc:
+            _fail(f"LLM configuration error: {safe_detail(exc)}", code=2)
+        try:
+            with client:
                 job.ask_model(client)
         except Exception as exc:
             console.print(f"[red]LLM error:[/red] {escape(safe_detail(exc))}")
