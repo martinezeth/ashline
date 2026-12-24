@@ -189,7 +189,7 @@ ashline sweep . --provider openai --model <model-id>
 ashline sweep . --base-url http://localhost:11434/v1 --model <model-id>
 ```
 
-In the UI, the **Rewriter** picker starts on **Deterministic (no LLM)**. If you pick a provider, type its model ID in the model field.
+In the UI, the **Rewriter** dropdown starts on **Deterministic (no LLM)**. It lists common models grouped by provider (OpenAI, Anthropic, Google Gemini, xAI), and picking one sets its provider and model ID with no typing. For local servers (Ollama, vLLM) or newer models, choose **Custom model ID (OpenAI-compatible / Ollama / other)...** and enter the provider, base URL if needed, and model ID.
 
 If the model fails, Ashline falls back to its built-in rewrite.
 

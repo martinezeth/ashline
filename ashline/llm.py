@@ -35,6 +35,34 @@ PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
     },
 }
 
+# The common models the UI's Rewriter dropdown offers, grouped by provider.
+# (model_id, label). Listed for convenience only: nothing here is ever selected
+# automatically, and the deterministic rewrite stays the default.
+COMMON_MODELS: dict[str, tuple[tuple[str, str], ...]] = {
+    "openai": (
+        ("gpt-6.3-astra", "GPT-6.3 Astra"),
+        ("gpt-6.2-sol", "GPT-6.2 Sol"),
+        ("gpt-6.1-terra", "GPT-6.1 Terra"),
+        ("gpt-6-luna", "GPT-6 Luna"),
+    ),
+    "anthropic": (
+        ("claude-opus-5-6", "Claude Opus 5.6"),
+        ("claude-sonnet-5-6", "Claude Sonnet 5.6"),
+        ("claude-haiku-5-5", "Claude Haiku 5.5"),
+    ),
+    "gemini": (
+        ("gemini-4-carbon", "Gemini 4 Carbon"),
+        ("gemini-4-neon", "Gemini 4 Neon"),
+        ("gemini-helium", "Gemini Helium"),
+    ),
+    "xai": (
+        ("grok-4.7", "Grok 4.7"),
+        ("grok-4.6", "Grok 4.6"),
+        ("grok-4.5", "Grok 4.5"),
+    ),
+}
+
+
 MISSING_MODEL = (
     "--model (or ASHLINE_MODEL) is required when an LLM provider is set; "
     "Ashline does not hardcode default models."

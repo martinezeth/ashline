@@ -238,11 +238,13 @@ class TestPage:
         page = request(server, "GET", "/").text
         script = request(server, "GET", "/static/app.js").text
         assert "Rewriter</span>" in page and "BYO Model" not in page
-        assert 'DETERMINISTIC = { id: "", label: "Deterministic (no LLM)"' in script
-        assert "[DETERMINISTIC, ...D.providers]" in script
+        assert 'const DETERMINISTIC = "Deterministic (no LLM)";' in script
+        assert '<option value="">Deterministic (no LLM)</option>' in page
+        assert 'id="rewriter"' in page and "btnModel" not in page
         # The starting state is the built-in rewrite, and only the user's menu choice changes it.
         assert 'vault: null, provider: "",' in script
-        assert "S.provider = " not in script and "default_provider" not in script
+        assert 'provider: "", model: "", custom: false' in script
+        assert "default_provider" not in script
 
     def test_t3_is_offered_only_as_an_option(self, server: UIServer) -> None:
         script = request(server, "GET", "/static/app.js").text
@@ -502,4 +504,79 @@ class TestModelRequired:
         state = request(server, "GET", "/api/state").json
         assert all(p["model"] == "" for p in state["providers"])
         script = request(server, "GET", "/static/app.js").text
-        assert '"e.g. provider model id"' in script
+        # Only the Custom / Local choice shows a model ID field.
+        assert '"#modelId").hidden = !S.custom;' in script
+
+
+class TestModelCatalog:
+    """The Rewriter dropdown lists common models per provider; nothing is preselected."""
+
+    def test_catalog_groups_verified_models_by_provider(self, server: UIServer) -> None:
+        catalog = request(server, "GET", "/api/state").json["model_catalog"]
+        assert [g["label"] for g in catalog] == ["OpenAI", "Anthropic", "Google Gemini", "xAI"]
+        by_provider = {g["id"]: [m["id"] for m in g["models"]] for g in catalog}
+        assert by_provider == {
+            "openai": ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"],
+            "anthropic": ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"],
+            "gemini": ["gemini-4-carbon", "gemini-4-neon", "gemini-helium"],
+            "xai": ["grok-4.7", "grok-4.6", "grok-4.5"],
+        }
+        assert all(m["label"] for g in catalog for m in g["models"])
+        # The catalog is a menu, not a default: no provider reports a chosen model.
+        state = request(server, "GET", "/api/state").json
+        assert all(p["model"] == "" for p in state["providers"])
+
+    def test_dropdown_renders_one_optgroup_per_provider(self, server: UIServer) -> None:
+        script = request(server, "GET", "/static/app.js").text
+        assert "'<optgroup label=\"' + esc(g.label)" in script
+        assert "'<optgroup label=\"Custom / Local\">'" in script
+        assert "Custom model ID (OpenAI-compatible / Ollama / other)..." in script
+        assert '"#rewriter").value = "";' in script
+
+    @pytest.mark.parametrize(
+        ("provider", "model", "host"),
+        [
+            ("openai", "gpt-6.2-sol", "api.openai.com"),
+            ("anthropic", "claude-sonnet-5-6", "api.anthropic.com"),
+            ("gemini", "gemini-4-neon", "generativelanguage.googleapis.com"),
+            ("xai", "grok-4.7", "api.x.ai"),
+        ],
+    )
+    def test_picking_a_listed_model_needs_no_typing(
+        self,
+        server: UIServer,
+        monkeypatch: pytest.MonkeyPatch,
+        provider: str,
+        model: str,
+        host: str,
+    ) -> None:
+        monkeypatch.delenv("ASHLINE_MODEL", raising=False)
+        # What the page sends after one dropdown pick: the option's provider and model ID.
+        body = {"provider": provider, "model": model, "base_url": None}
+        reply = request(server, "POST", "/api/guard", body)
+        assert reply.status == 200
+        shown = reply.json["request"]
+        assert shown["host"] == host and shown["model"] == model
+        assert shown["sent"] is False
+
+    def test_custom_model_fallback(
+        self, server: UIServer, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("ASHLINE_MODEL", raising=False)
+        local = {
+            "provider": "openai-compatible",
+            "model": "my-local-model",
+            "base_url": "http://localhost:11434/v1",
+        }
+        shown = request(server, "POST", "/api/guard", local).json["request"]
+        assert shown["host"] == "localhost:11434" and shown["model"] == "my-local-model"
+        # A listed provider with a model ID that is not in the catalog still works.
+        newer = {"provider": "openai", "model": "some-newer-model"}
+        assert request(server, "POST", "/api/guard", newer).json["request"]["model"] == (
+            "some-newer-model"
+        )
+        # Custom without a model ID is refused, and no file changes.
+        before = {p.name: p.read_bytes() for p in repo.iterdir() if p.is_file()}
+        reply = request(server, "POST", "/api/sweep/preview", {**local, "model": ""})
+        assert reply.status == 400
+        assert {p.name: p.read_bytes() for p in repo.iterdir() if p.is_file()} == before

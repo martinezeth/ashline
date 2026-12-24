@@ -22,15 +22,17 @@ async function api(path, body) {
 let D = null;            // GET /api/state
 let R = null;            // GET /api/receipt
 let dryRequest = null;   // the model request, before it is sent
-const S = { view: 1, sel: 0, vault: null, provider: "", busy: null, error: null, copied: null };
+const S = { view: 1, sel: 0, vault: null, provider: "", model: "", custom: false, busy: null, error: null, copied: null };
 // Always the starting choice: an API key in the environment never selects an LLM.
-const DETERMINISTIC = { id: "", label: "Deterministic (no LLM)", model: "", ready: true };
-const providers = () => [DETERMINISTIC, ...D.providers];
-const provider = () => providers().find(p => p.id === S.provider) || DETERMINISTIC;
+const DETERMINISTIC = "Deterministic (no LLM)";
+const CUSTOM = "custom";
+const provider = () => D.providers.find(p => p.id === S.provider) || { id: "", needs_base_url: false };
 const vault = () => D.vaults.find(v => v.id === S.vault);
 const clock = iso => iso ? iso.slice(11, 19) + " UTC" : "";
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
-const modelChoice = () => S.provider ? { provider: S.provider, model: $("#modelId").value.trim() || null, base_url: provider().needs_base_url ? $("#baseUrl").value.trim() || null : null } : {};
+const modelChoice = () => S.provider ? { provider: S.provider, model: S.model || null, base_url: S.custom ? $("#baseUrl").value.trim() || null : null } : {};
+// A custom choice is complete once it names a model (and a base URL for a local server).
+const choiceReady = () => !!S.provider && !!S.model && !(S.custom && provider().needs_base_url && !$("#baseUrl").value.trim());
 
 /* ---------- icons ---------- */
 const svg = (body, s = 14, cls = "") => `<svg class="${cls}" width="${s}" height="${s}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
@@ -268,10 +270,9 @@ function renderShell() {
   $("#gate").className = "gate k-" + k;
   $("#gate").innerHTML = `${I[k]()}<span>PR Gate</span>${word}`;
   $("#btnVault .val").textContent = vault().label;
-  $("#btnModel .val").textContent = provider().label;
-  $("#modelId").hidden = !S.provider;
-  $("#modelId").placeholder = provider().model || "e.g. provider model id";
-  $("#baseUrl").hidden = !provider().needs_base_url;
+  $("#customProvider").hidden = !S.custom;
+  $("#modelId").hidden = !S.custom;
+  $("#baseUrl").hidden = !(S.custom && provider().needs_base_url);
   const face = (id, name, idle, busyText, icon, off) => {
     const b = $(id);
     b.disabled = !!S.busy || off; b.classList.toggle("busy", S.busy === name);
@@ -332,7 +333,7 @@ let inspection = 0;
 async function inspect() {
   const mine = ++inspection;
   dryRequest = null;
-  if (S.provider && !(provider().needs_base_url && !$("#baseUrl").value.trim())) {
+  if (choiceReady()) {
     try {
       const data = await api("/api/guard", modelChoice());
       if (mine !== inspection) return;
@@ -371,19 +372,18 @@ async function copyPrompt(handle, id) {
 const menus = {};
 function buildMenu(root) {
   const key = root.dataset.sel, btn = $("button", root), ul = $("ul", root);
-  const options = () => key === "vault" ? D.vaults.map(v => [v.id, v.label, v.note]) : providers().map(p => [p.id, p.label, !p.id ? "built in" : p.ready ? p.model || "model ID required" : p.id === "openai-compatible" ? "needs a base URL" : `set ${p.key_env}`]);
+  const options = () => D.vaults.map(v => [v.id, v.label, v.note]);
   let cur = 0;
   const show = i => { const n = ul.children.length; cur = (i + n) % n; [...ul.children].forEach((li, j) => li.classList.toggle("cur", j === cur)); ul.setAttribute("aria-activedescendant", `${key}-${cur}`); };
   const close = back => { if (ul.hidden) return; ul.hidden = true; btn.setAttribute("aria-expanded", "false"); if (back) btn.focus(); };
   const open = () => {
     Object.values(menus).forEach(m => m.close());
-    ul.innerHTML = options().map(([id, label, note], i) => `<li role="option" id="${key}-${i}" data-i="${i}" aria-selected="${id === S[key]}"${key === "provider" && i === 1 ? ' data-group="Optional LLMs, for messy rewrites"' : ""}>${esc(label)} <small>${esc(note)}</small>${I.check}</li>`).join("");
+    ul.innerHTML = options().map(([id, label, note], i) => `<li role="option" id="${key}-${i}" data-i="${i}" aria-selected="${id === S[key]}">${esc(label)} <small>${esc(note)}</small>${I.check}</li>`).join("");
     ul.hidden = false; btn.setAttribute("aria-expanded", "true"); show(Math.max(0, options().findIndex(o => o[0] === S[key]))); ul.focus();
   };
   const choose = async i => {
     S[key] = options()[i][0]; close(true); render();
-    if (key === "provider") { $("#modelId").value = ""; inspect(); }
-    else if (D.preview && !D.preview.applied) quietPreview();
+    if (D.preview && !D.preview.applied) quietPreview();
   };
   btn.addEventListener("click", () => ul.hidden ? open() : close(true));
   btn.addEventListener("keydown", e => { if (e.key === "ArrowDown") { e.preventDefault(); open(); } });
@@ -509,8 +509,32 @@ $("#gate").addEventListener("click", () => go(3));
 $("#runSweep").addEventListener("click", runSweep);
 $("#runCheck").addEventListener("click", runCheck);
 $("#rescan").addEventListener("click", rescan);
-$("#modelId").addEventListener("change", inspect);
-$("#baseUrl").addEventListener("change", inspect);
+/* ---------- rewriter ---------- */
+/* One dropdown lists the common models under each provider. Picking one sets its provider and model ID. */
+function buildRewriter() {
+  const opt = (value, label) => '<option value="' + esc(value) + '">' + esc(label) + '</option>';
+  $("#rewriter").innerHTML = opt("", DETERMINISTIC)
+    + D.model_catalog.map(g => '<optgroup label="' + esc(g.label) + '">' + g.models.map(m => opt(g.id + "|" + m.id, m.label)).join("") + '</optgroup>').join("")
+    + '<optgroup label="Custom / Local">' + opt(CUSTOM, "Custom model ID (OpenAI-compatible / Ollama / other)...") + '</optgroup>';
+  $("#rewriter").value = "";
+  $("#customProvider").innerHTML = D.providers.map(p => opt(p.id, p.label)).join("");
+  $("#customProvider").value = "openai-compatible";
+}
+function readRewriter() {
+  const value = $("#rewriter").value;
+  S.custom = value === CUSTOM;
+  if (!value) { S.provider = ""; S.model = ""; }
+  else if (S.custom) { S.provider = $("#customProvider").value; S.model = $("#modelId").value.trim(); }
+  else { [S.provider, S.model] = value.split("|"); }
+}
+async function rewriterChanged() {
+  readRewriter(); render();
+  await inspect();
+}
+$("#rewriter").addEventListener("change", rewriterChanged);
+$("#customProvider").addEventListener("change", () => { $("#baseUrl").value = ""; rewriterChanged(); });
+$("#modelId").addEventListener("change", rewriterChanged);
+$("#baseUrl").addEventListener("change", rewriterChanged);
 $("#t3Close").addEventListener("click", () => $("#t3").close());
 $("#t3Send").addEventListener("click", sendT3);
 $("#t3Copy").addEventListener("click", async () => {
@@ -535,7 +559,7 @@ $(".tabs").addEventListener("keydown", e => {
 document.addEventListener("keydown", e => {
   if (!D || $("#t3").open || e.metaKey || e.ctrlKey || e.altKey || e.target.closest("input,select,textarea")) return;
   const map = { 1: () => go(1), 2: () => go(2), 3: () => go(3), j: () => pick(S.sel + 1), k: () => pick(S.sel - 1),
-    v: () => menus.vault.open(), m: () => menus.provider.open(), s: runSweep, c: runCheck };
+    v: () => menus.vault.open(), m: () => $("#rewriter").focus(), s: runSweep, c: runCheck };
   const action = map[e.key.toLowerCase()];
   if (action && !(e.repeat && !/^[jk]$/i.test(e.key))) { e.preventDefault(); action(); }
 });
@@ -550,6 +574,7 @@ document.addEventListener("keydown", e => {
   }
   S.vault = D.default_vault;
   document.querySelectorAll(".bar .sel").forEach(buildMenu);
+  buildRewriter();
   render();
   if (!D.preview) await quietPreview();
   inspect();

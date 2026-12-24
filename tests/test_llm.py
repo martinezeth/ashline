@@ -401,3 +401,12 @@ class TestExplicitModelRequired:
         from ashline.llm import PROVIDER_DEFAULTS
 
         assert all("model" not in defaults for defaults in PROVIDER_DEFAULTS.values())
+
+    def test_common_models_catalog_is_grouped_and_never_a_default(self) -> None:
+        from ashline.llm import COMMON_MODELS, PROVIDER_DEFAULTS
+
+        assert list(COMMON_MODELS) == ["openai", "anthropic", "gemini", "xai"]
+        assert all(name in PROVIDER_DEFAULTS for name in COMMON_MODELS)
+        ids = [model_id for models in COMMON_MODELS.values() for model_id, _ in models]
+        assert len(ids) == len(set(ids)) and all(ids)
+

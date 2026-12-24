@@ -44,7 +44,7 @@ from ashline.engine import (
     safe_detail,
 )
 from ashline.exa_docs import get_console_url, lookup_revocation_docs_sync
-from ashline.llm import PROVIDER_DEFAULTS, LLMClient, LLMError
+from ashline.llm import COMMON_MODELS, PROVIDER_DEFAULTS, LLMClient, LLMError
 from ashline.receipt import evaluate_receipt, public_view, render_report
 from ashline.rewriter import read_source, redact_snippet
 from ashline.scanner import Finding, env_var_for
@@ -257,6 +257,7 @@ class Session:
             "vaults": self._vaults(),
             "default_vault": self.default_vault,
             "providers": self._providers(),
+            "model_catalog": self._model_catalog(),
             "t3_installed": t3.installed(),
             "preview": self.plan.view if self.plan else self.applied,
             "check_log": self.check_log,
@@ -295,6 +296,17 @@ class Session:
                 or (not defaults["base_url"] and bool(os.environ.get("ASHLINE_BASE_URL"))),
             }
             for name, defaults in PROVIDER_DEFAULTS.items()
+        ]
+
+    def _model_catalog(self) -> list[dict[str, Any]]:
+        """Common models per provider for the Rewriter dropdown. Never a default choice."""
+        return [
+            {
+                "id": name,
+                "label": _PROVIDER_LABELS.get(name, name),
+                "models": [{"id": model_id, "label": label} for model_id, label in models],
+            }
+            for name, models in COMMON_MODELS.items()
         ]
 
     def receipt(self) -> dict[str, Any]:

@@ -49,19 +49,19 @@ kbd{font:500 11px/16px var(--mono);min-width:17px;height:17px;padding:0 4px;text
 .k-fail{color:var(--fail);background:var(--fail-bg);border-color:var(--fail-line)}
 
 /* toolbar */
-.bar{height:50px;flex:none;display:flex;align-items:center;gap:8px;padding:0 16px;border-bottom:1px solid var(--line);position:relative;z-index:5}
+.bar{min-height:50px;flex-wrap:wrap;row-gap:8px;flex:none;display:flex;align-items:center;gap:6px;padding:9px 16px;border-bottom:1px solid var(--line);position:relative;z-index:5}
 .sel{position:relative}
 .sel>button,.btn{height:32px;display:flex;align-items:center;gap:8px;padding:0 10px;border:1px solid var(--line);border-radius:6px;background:var(--raised);white-space:nowrap;transition:background .12s,border-color .12s}
 .sel>button:hover,.btn:hover:not(:disabled),.sel>button[aria-expanded=true]{background:var(--active);border-color:var(--line-strong)}
 .btn:active:not(:disabled){transform:translateY(1px)}
-#btnVault{width:252px}#btnModel{width:312px}
+#btnVault{width:252px}
 .sel .val{flex:1;font-weight:500}
 .menu{position:absolute;top:38px;left:0;min-width:100%;list-style:none;background:#141418;border:1px solid var(--line-strong);border-radius:8px;padding:4px;box-shadow:0 12px 32px rgba(0,0,0,.5);outline:0}
 .menu li{display:flex;align-items:center;gap:12px;height:32px;padding:0 8px;border-radius:5px;white-space:nowrap;cursor:pointer}
 .menu li svg{margin-left:auto;visibility:hidden}
 .menu li[aria-selected=true] svg{visibility:visible}
 .menu li.cur{background:rgba(255,255,255,.08)}
-.grow{flex:1}
+.grow{flex:1;min-width:0}
 .btn{font-weight:500}
 .btn svg{color:var(--text-2)}
 #runSweep{width:148px;justify-content:center}
@@ -254,7 +254,7 @@ footer .keys span{display:flex;align-items:center;gap:5px}
 @media (prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;transition:none!important}.spin{animation:none!important}}
 
 /* additions for real data */
-#btnVault{width:220px}#btnModel{width:260px}
+#btnVault{width:220px}
 .menu li small{color:var(--text-3);font-size:12px}
 .menu li svg{margin-left:auto}
 .menu li[data-group]{position:relative;margin-top:33px}
@@ -262,7 +262,7 @@ footer .keys span{display:flex;align-items:center;gap:5px}
 .field{height:32px;padding:0 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--text);font:12px var(--mono);min-width:0}
 .field::placeholder{color:var(--text-3)}
 .field:hover{border-color:var(--line-strong)}
-#modelId{width:190px}#baseUrl{width:210px}
+#modelId{width:140px}#baseUrl{width:170px}
 select.field{font:13px var(--sans);width:100%}
 .btn.main{background:#ededef;color:#111114;border-color:#ededef}
 .btn.main svg{color:#111114}
@@ -311,8 +311,19 @@ select.field{font:13px var(--sans);width:100%}
 .threads .none{font-size:12px}
 .m-n{padding:12px 20px;font-size:12.5px;color:var(--text-2);min-height:44px;display:flex;gap:10px;align-items:flex-start}
 .m-n svg{margin-top:2px}
-.m-f .grow{flex:1}
+.m-f .grow{flex:1;min-width:0}
 .m-f .btn:not(.go){margin-left:0}
 .m-f a.btn{text-decoration:none}
 .ck-box{flex:0 0 auto}
 .ck:last-child{border-bottom:0}
+
+/* Rewriter model dropdown */
+.rw{height:32px;display:flex;align-items:center;gap:8px;padding:0 6px 0 10px;border:1px solid var(--line);border-radius:6px;background:var(--raised);cursor:pointer;transition:background .12s,border-color .12s}
+.rw:hover{background:var(--active);border-color:var(--line-strong)}
+.rw .t3{white-space:nowrap}
+.rw select{height:30px;width:240px;max-width:240px;padding:0 22px 0 2px;border:0;background:transparent;color:var(--text);font:500 13px var(--sans);cursor:pointer;outline:0;text-overflow:ellipsis}
+.rw:focus-within{border-color:var(--line-strong);box-shadow:0 0 0 2px rgba(255,255,255,.08)}
+.rw select option,.rw select optgroup,#customProvider option{background:#141418;color:var(--text)}
+.rw select optgroup{color:var(--text-3);font-weight:500}
+#customProvider{width:140px;font:13px var(--sans)}
+.bar:has(#customProvider:not([hidden])) .rw select{width:170px}

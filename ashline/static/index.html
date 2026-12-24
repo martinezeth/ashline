@@ -30,12 +30,13 @@
     <button id="btnVault" aria-haspopup="listbox" aria-expanded="false" title="Where the old values are stored"><span class="t3">Vault</span><span class="val"></span><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" class="t3" aria-hidden="true"><path d="m3 4.5 3 3 3-3"/></svg></button>
     <ul class="menu" role="listbox" aria-label="Vault" tabindex="-1" hidden></ul>
   </div>
-  <div class="sel" data-sel="provider">
-    <button id="btnModel" aria-haspopup="listbox" aria-expanded="false" title="How the replacement code is written. The built-in rewrite uses no AI. An LLM is optional and never sees a detected secret."><span class="t3">Rewriter</span><span class="val"></span><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" class="t3" aria-hidden="true"><path d="m3 4.5 3 3 3-3"/></svg></button>
-    <ul class="menu" role="listbox" aria-label="Rewriter" tabindex="-1" hidden></ul>
-  </div>
-  <input class="field" id="modelId" aria-label="Model ID" spellcheck="false" autocomplete="off" hidden>
+  <label class="rw" for="rewriter" title="How the replacement code is written. The built-in rewrite uses no AI. An LLM is optional and never sees a detected secret.">
+    <span class="t3">Rewriter</span>
+    <select id="rewriter"><option value="">Deterministic (no LLM)</option></select>
+  </label>
+  <select class="field" id="customProvider" aria-label="Custom provider" hidden></select>
   <input class="field" id="baseUrl" aria-label="Base URL" placeholder="http://localhost:11434/v1" spellcheck="false" autocomplete="off" hidden>
+  <input class="field" id="modelId" aria-label="Custom model ID" placeholder="Model ID" spellcheck="false" autocomplete="off" hidden>
   <div class="grow"></div>
   <button class="btn" id="rescan" title="Run gitleaks again on this repository's commits">Rescan</button>
   <button class="btn" id="runSweep" title="Plan the rewrite and show it. Nothing is written until you apply it."></button>
