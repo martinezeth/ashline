@@ -282,7 +282,7 @@ class TestSecretValue:
 
     @pytest.mark.parametrize("rule", ["microsoft-teams-webhook", "jwt-base64"])
     def test_whole_match_for_rules_that_report_a_fragment(self, rule: str) -> None:
-        assert self._value(rule, "part", "whole part of it\r\n") == ["whole part of it"]
+        assert self._value(rule, "part", "whole\r\npart of it\r\n") == ["whole\npart of it"]
 
     @pytest.mark.parametrize(
         ("secret", "value"),

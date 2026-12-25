@@ -173,7 +173,7 @@ def sweep(
         _fail(f"{detail} Nothing in the repository was changed.", code=2)
 
     for f in findings:
-        if f.handle not in job.in_tree:
+        if f.handle not in job.in_tree | scanned.encoded:
             console.print(f"  {f.handle}: only in git history, no file to rewrite")
 
     use_llm = not no_llm and llm_requested(provider, model, base_url)
@@ -201,6 +201,12 @@ def sweep(
 
     for f in job.apply(job.rewrites()):
         console.print(f"[red]  {f.handle}: still present in {escape(f.file_path)}[/red]")
+    for f in findings:
+        if f.handle in scanned.encoded:
+            shown = escape(str(Path(f.file_path).relative_to(scanned.root)))
+            console.print(
+                f"[yellow]  {f.handle}: still in {shown}, but encoded: replace it by hand[/yellow]"
+            )
     if job.vault_file_is_committed:
         console.print(
             "[yellow]  .env is committed to git. It is also the local vault, so it was not "

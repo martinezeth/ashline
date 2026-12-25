@@ -226,6 +226,7 @@ class Session:
             "file_path": self._relative(f.file_path),
             "env_var": env_vars[f.handle],
             "in_working_tree": f.handle in self.scan.in_tree,
+            "encoded_in_file": f.handle in self.scan.encoded,
             "in_vault_file": f.file_path == str(self.scan.root / ".env"),
             "replaced": f.handle in self.replaced,
             "console_url": get_console_url(f.provider),

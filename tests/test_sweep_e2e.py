@@ -14,7 +14,7 @@ import respx
 from typer.testing import CliRunner, Result
 
 from ashline.cli import app
-from ashline.engine import get_repo_name
+from ashline.engine import Scan, get_repo_name
 from ashline.receipt import create_receipt, generate_keypair
 from ashline.scanner import run_gitleaks
 from ashline.vaults.local import LocalVault
@@ -193,6 +193,134 @@ class TestWholeSecretIsRewritten:
         name = next(k for k, v in stored.items() if v == value)
         assert code == f'{manifest}"${{{name}}}"\n'
         assert "kubectl does not expand" in output
+
+
+@needs_gitleaks
+class TestWhereTheLeakIsNow:
+    """A value is looked for in every tracked file, not only where gitleaks saw it."""
+
+    PEM = fakes.private_key()
+
+    @pytest.fixture
+    def leaky(self, repo: Path) -> Path:
+        (repo / "a.py").write_text(f'k = "{GH}"\n')
+        _commit(repo)
+        return repo
+
+    def test_renamed_file(self, leaky: Path) -> None:
+        (leaky / "lib").mkdir()
+        _git(leaky, "mv", "a.py", "lib/b.py")
+        result = _sweep(leaky, "--no-verify")
+        assert result.exit_code == 0, result.output
+        assert (leaky / "lib" / "b.py").read_text() == (
+            'import os\n\nk = os.environ["GITHUB_TOKEN"]\n'
+        )
+        assert f"GITHUB_TOKEN={GH}\n" in (leaky / ".env").read_text()
+        assert [f["handle"] for f in _receipt(leaky)["findings"]] == ["SEC-001", "SEC-002"]
+
+    def test_copied_to_a_file_gitleaks_ignores(self, leaky: Path) -> None:
+        # A lock file is on gitleaks' own allowlist, so it is never reported.
+        (leaky / "package-lock.json").write_text(f'{{\n  "url": "https://x:{GH}@host"\n}}\n')
+        _commit(leaky)
+        scan = Scan(str(leaky))
+        copy = scan.findings[-1]
+        assert (copy.handle, copy.provider, copy.line) == ("SEC-002", "github", 2)
+        assert copy.file_path == str(leaky.resolve() / "package-lock.json")
+        assert copy.fingerprint == scan.findings[0].fingerprint
+        assert _sweep(leaky, "--no-verify").exit_code == 0
+        assert GH not in (leaky / "a.py").read_text() + (leaky / "package-lock.json").read_text()
+
+    def test_files_that_are_not_searched(
+        self, leaky: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("ashline.engine._MAX_SEARCHED_BYTES", 1000)
+        (leaky / "blob.bin").write_bytes(b"\0" + GH.encode())
+        (leaky / "big.txt").write_text(GH + "\n" * 1000)
+        _git(leaky, "add", "-A")
+        (leaky / "untracked.txt").write_text(GH)
+        assert [Path(f.file_path).name for f in Scan(str(leaky)).findings] == ["a.py"]
+
+    def test_short_values_match_whole_words_only(self, leaky: Path) -> None:
+        (leaky / "b.txt").write_text("prefixsesame1\n")
+        (leaky / "c.txt").write_text("open sesame1!\n")
+        _commit(leaky)
+        scan = Scan(str(leaky))
+        scan.findings[0]._raw_value = "sesame1"
+        scan.find_copies()
+        assert [Path(f.file_path).name for f in scan.findings] == ["a.py", "c.txt"]
+
+    @pytest.mark.parametrize("moved", [False, True])
+    def test_private_key_with_crlf_line_endings(self, repo: Path, moved: bool) -> None:
+        source = f'import os\n\nKEY = """{self.PEM}\n"""\nx = 1\n'
+        (repo / "a.py").write_bytes(source.replace("\n", "\r\n").encode())
+        _commit(repo)
+        name = "b.py" if moved else "a.py"
+        if moved:
+            _git(repo, "mv", "a.py", "b.py")
+        result = _sweep(repo, "--no-verify")
+        assert result.exit_code == 0 and "still present" not in result.output
+        written = (repo / name).read_bytes()
+        assert b"PRIVATE KEY" not in written and b"os.environ[" in written
+        assert written.count(b"\r\n") == written.count(b"\n") == 5
+        assert self.PEM in LocalVault(repo / ".env")._entries().values()
+
+    @pytest.mark.parametrize(
+        "encoded",
+        [base64.b64encode(f"user:{GH}".encode()).decode(), GH.encode().hex(),
+         "".join(f"%{ord(c):02X}" for c in GH)],
+    )
+    def test_encoded_copy(self, repo: Path, encoded: str) -> None:
+        source = f"a: 1\nnote: {encoded}\n"
+        (repo / "a.yaml").write_text(source)
+        _commit(repo)
+        assert GH in [f._raw_value for f in Scan(str(repo)).findings]
+        result = _sweep(repo, "--no-verify")
+        assert result.exit_code == 0, result.output
+        output = " ".join(result.output.split())
+        assert "still in a.yaml, but encoded: replace it by hand" in output
+        assert "only in git history" not in output
+        assert (repo / "a.yaml").read_text() == source
+
+    def test_encoded_copy_next_to_a_plain_one(self, repo: Path) -> None:
+        encoded = base64.b64encode(GH.encode()).decode()
+        (repo / "a.py").write_text(f'k = "{GH}"\nb = "{encoded}"\n')
+        _commit(repo)
+        result = _sweep(repo, "--no-verify")
+        assert GH not in (repo / "a.py").read_text()
+        assert "still in a.py, but encoded" in " ".join(result.output.split())
+
+    def test_no_hand_edit_if_the_encoded_form_was_replaced(self, repo: Path) -> None:
+        (repo / "a.py").write_text(f'x = "{fakes.jwt_base64()}"\n')
+        _commit(repo)
+        result = _sweep(repo, "--no-verify")
+        assert result.exit_code == 0 and "encoded" not in result.output
+
+    @pytest.mark.parametrize("folder", [False, True])
+    def test_links_are_not_followed(self, repo: Path, tmp_path: Path, folder: bool) -> None:
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        source = f'k = "{GH}"\nprivate_note = 1\n'
+        (outside / "a.py").write_text(source)
+        (repo / "d").mkdir()
+        (repo / "d" / "a.py").write_text(source)
+        (repo / "b.py").write_text(f'k = "{GH2}"\n')
+        _commit(repo)
+        (repo / "d" / "a.py").unlink()
+        if folder:
+            (repo / "d").rmdir()
+            (repo / "d").symlink_to(outside)
+        else:
+            (repo / "d" / "a.py").symlink_to(outside / "a.py")
+        _commit(repo)
+        url = "http://llm.test/v1"
+        with respx.mock:
+            llm = respx.post(f"{url}/chat/completions").mock(return_value=httpx.Response(500))
+            result = _sweep(repo, "--no-verify", "--base-url", url, "--model", "m")
+        assert result.exit_code == 0, result.output
+        assert "SEC-001" in result.output or "SEC-002" in result.output
+        assert (outside / "a.py").read_text() == source
+        assert b"private_note" not in llm.calls[0].request.content
+        assert GH2 not in (repo / "b.py").read_text()
 
 
 @needs_gitleaks

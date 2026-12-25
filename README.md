@@ -81,6 +81,7 @@ flowchart LR
 ```
 
 - **Scan.** gitleaks reads all of the repository's commits, with the `.gitleaks.toml` in its root if there is one, even when you pass a subfolder. Uncommitted changes are not scanned, except staged ones with `scan --staged`.
+- **Locate.** Each value is then looked for in every tracked file as it is now, so renamed and copied files are rewritten too. Links, binary files and files over 5 MB are skipped. A copy in base64, URL or hex form is reported for you to replace by hand.
 - **Store.** Each old value goes into the vault and is read back before any code changes. Existing entries are never overwritten: a numbered name such as `GITHUB_TOKEN_2` is used instead.
 - **Rewrite.** Each hardcoded value becomes an environment variable lookup in the file's language. A model's suggestion is used only if it is a plain lookup. JSON, TOML, Kubernetes Secrets and unrecognised files get a `${VAR}` placeholder and a warning, because most loaders do not expand it.
 - **Rotate.** Ashline prints the provider's console link and waits. Skip the pause with `--yes`. Put the new key in the vault to have it checked too.

@@ -215,7 +215,7 @@ def _label_aws_secrets(findings: list[Finding], matches: list[str]) -> None:
 
 
 def _secret_value(entry: dict[str, Any]) -> str:
-    """The secret itself, without anything else that gitleaks' rule matched."""
+    """The secret itself, with LF line endings and without anything else the rule matched."""
     rule = entry.get("RuleID", "")
     secret: str = entry.get("Secret") or ""
     match: str = entry.get("Match") or ""
@@ -225,7 +225,7 @@ def _secret_value(entry: dict[str, Any]) -> str:
         secret = yaml_entry.group(1).strip()
     if len(secret) >= 2 and secret[0] == secret[-1] and secret[0] in "\"'":
         secret = secret[1:-1]
-    return secret
+    return secret.replace("\r\n", "\n")
 
 
 def parse_gitleaks_json(

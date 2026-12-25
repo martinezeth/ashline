@@ -20,7 +20,13 @@ from ashline.receipt import (
     public_pem_for,
     render_markdown,
 )
-from ashline.rewriter import apply_edits, build_redacted_prompt, read_source, write_source
+from ashline.rewriter import (
+    apply_edits,
+    build_redacted_prompt,
+    normalize_newlines,
+    read_source,
+    write_source,
+)
 from ashline.scanner import (
     Finding,
     env_var_for,
@@ -40,6 +46,12 @@ VAULT_NAMES = ("local", "1password", "aws")
 _RESERVED_ENV_VARS = frozenset(
     {"PATH", "HOME", "SHELL", "USER", "LD_PRELOAD", "LD_LIBRARY_PATH", "PYTHONPATH", "NODE_OPTIONS"}
 )
+
+
+# Bigger files are not searched for copies of a leaked value.
+_MAX_SEARCHED_BYTES = 5 * 1024 * 1024
+# Shorter values can be ordinary words, so a copy must stand on its own.
+_MIN_SUBSTRING_LEN = 12
 
 
 class SweepError(RuntimeError):
@@ -209,19 +221,81 @@ def find_aws_pair(findings: list[Finding], target: Finding) -> tuple[Finding, Fi
     return (target, partner) if target_is_id else (partner, target)
 
 
+def _tracked_files(root: Path) -> list[str]:
+    result = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], capture_output=True)
+    if result.returncode != 0:
+        raise RuntimeError(f"Cannot list the files git tracks in {root}")
+    names = dict.fromkeys(os.fsdecode(name) for name in result.stdout.split(b"\0") if name)
+    return [str(root / name) for name in names]
+
+
+def _find_value(text: str, value: str) -> int:
+    """Index of a copy of value in text, or -1."""
+    if len(value) >= _MIN_SUBSTRING_LEN:
+        return text.find(value)
+    match = re.search(rf"(?<!\w){re.escape(value)}(?!\w)", text)
+    return match.start() if match else -1
+
+
 class Scan:
-    """Findings for one repository, with absolute paths and where each secret still is."""
+    """Findings for one repository, with absolute paths and where each secret still is.
+
+    in_tree holds the handles whose value is in their file as it is now, and encoded those
+    whose value is there in base64, URL or hex form. The others are only in git history.
+    """
 
     def __init__(self, path: str) -> None:
         self.path = path
         self.findings = run_gitleaks(path)
         self.root = git_root(path).resolve()
         self.in_tree: set[str] = set()
+        self.encoded: set[str] = set()
         for f in self.findings:
             f.file_path = str(self.root / f.file_path)
-            source = Path(f.file_path)
-            if source.is_file() and f._raw_value in read_source(source):
+            text = self._read(f.file_path)
+            if text is not None and f._raw_value in text:
                 self.in_tree.add(f.handle)
+            elif self.holds_encoded(f):
+                self.encoded.add(f.handle)
+        self.find_copies()
+
+    def _read(self, file_path: str, searchable_only: bool = False) -> str | None:
+        """The file with LF line endings, or None for a link or anything outside the root."""
+        path = Path(file_path)
+        if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(self.root):
+            return None
+        if searchable_only and path.stat().st_size > _MAX_SEARCHED_BYTES:
+            return None
+        text = read_source(path)
+        return None if searchable_only and "\0" in text else normalize_newlines(text)
+
+    def holds_encoded(self, finding: Finding) -> bool:
+        """Whether the finding's file holds its value in another encoding."""
+        text = self._read(finding.file_path, searchable_only=True)
+        guard = LeakGuard()
+        guard.register(finding._raw_value)
+        return text is not None and guard.contains_secret(text)
+
+    def find_copies(self) -> None:
+        """Add a finding for each tracked file that holds a leaked value gitleaks saw elsewhere."""
+        known = {(f.file_path, f._raw_value) for f in self.findings if f.handle in self.in_tree}
+        leaks = {f._raw_value: f for f in reversed(self.findings)}
+        for file_path in _tracked_files(self.root):
+            text = self._read(file_path, searchable_only=True)
+            for raw, leak in reversed(leaks.items()) if text else ():
+                index = _find_value(text or "", raw)
+                if index < 0 or (file_path, raw) in known:
+                    continue
+                copy = Finding(
+                    handle=f"SEC-{len(self.findings) + 1:03d}",
+                    provider=leak.provider,
+                    file_path=file_path,
+                    line=(text or "").count("\n", 0, index) + 1,
+                    fingerprint=leak.fingerprint,
+                    raw_value=raw,
+                )
+                self.findings.append(copy)
+                self.in_tree.add(copy.handle)
 
 
 class Sweep:
@@ -290,10 +364,26 @@ class Sweep:
         }
 
     def apply(self, rewrites: dict[str, str]) -> list[Finding]:
-        """Write the files. Returns findings whose secret is still in the new content."""
+        """Write the files. Returns findings whose secret is still in the new content.
+
+        Also brings scan.encoded up to date: a rewrite can leave an encoded copy behind, or
+        replace the text that held one.
+        """
         for path, content in rewrites.items():
             write_source(Path(path), content)
-        return [f for f in self.rewritable if f._raw_value in rewrites.get(f.file_path, "")]
+        remaining = [
+            f
+            for f in self.rewritable
+            if f._raw_value in normalize_newlines(rewrites.get(f.file_path, ""))
+        ]
+        plain = self.in_tree - {f.handle for f in self.rewritable}
+        plain |= {f.handle for f in remaining}
+        self.scan.encoded = {
+            f.handle
+            for f in self.findings
+            if f.handle not in plain and self.scan.holds_encoded(f)
+        }
+        return remaining
 
     def check(
         self,

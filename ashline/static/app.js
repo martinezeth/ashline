@@ -99,6 +99,7 @@ function statusOf(f) {
   }
   if (f.old_key_status === "unknown") return ["wait", `Not proven revoked (${answer(f.old_http_code)})`];
   if (D.checked_at) return ["wait", "Could not be checked"];
+  if (f.encoded_in_file) return ["wait", "Still in the file, encoded"];
   if (f.replaced) return ["wait", "Replaced, old key not checked"];
   return f.in_working_tree ? ["wait", "Still in the code"] : ["wait", "Only in git history"];
 }
@@ -119,9 +120,9 @@ function renderSide() {
       <span class="full st ${k}">${I[k](13)}${esc(t)}</span></button>`;
   }).join("");
   const step = (k, title, body) => `<li class="step">${I[k](16)}<div><b>${title}</b>${body}</div></li>`;
-  const old = f.old_key_status, fresh = f.new_key_status, done = f.replaced || !f.in_working_tree;
+  const old = f.old_key_status, fresh = f.new_key_status, done = !f.encoded_in_file && (f.replaced || !f.in_working_tree);
   const steps = [
-    step(done ? "pass" : "todo", f.replaced ? "Replaced in code" : done ? "Not in the current code" : f.in_vault_file ? (D.vault_file_tracked ? "Committed .env file" : "Kept in .env (local vault)") : "Replace in code",
+    step(done ? "pass" : "todo", f.encoded_in_file ? "Replace the encoded copy by hand" : f.replaced ? "Replaced in code" : done ? "Not in the current code" : f.in_vault_file ? (D.vault_file_tracked ? "Committed .env file" : "Kept in .env (local vault)") : "Replace in code",
       `<p>${esc(f.file_path)}, line ${f.line}${f.in_vault_file && !done ? (D.vault_file_tracked ? ". Untrack it: git rm --cached .env" : ". " + VAULT_KEPT) : ""}</p>`),
     step(f.replaced ? "pass" : "todo", f.replaced ? "Old value stored in vault" : "Old value goes to the vault", `<p>${esc(vault().label)}, as ${esc(f.env_var)}</p>`),
     step(old === "revoked" ? "pass" : old === "live" ? "fail" : old ? "wait" : "todo",
@@ -162,8 +163,8 @@ function renderDetail() {
     const [L, R] = diffHTML(file.rows);
     main = `<div class="diff"><div class="side-a"><div class="c-head"><b>Before</b>The key was written in the file. Hidden here too.</div><div class="code" tabindex="0" aria-label="Code before">${L}</div></div>
       <div class="side-b"><div class="c-head"><b>After</b>${p.applied ? "Written to disk" : "Preview, not written yet"}</div><div class="code" tabindex="0" aria-label="Code after">${R}</div></div></div>`;
-  } else main = `<div class="empty pane"><h2>${f.in_vault_file && f.in_working_tree ? (D.vault_file_tracked ? "This .env file is committed" : "Kept in .env (local vault)") : f.in_working_tree ? "No preview yet" : "Nothing to rewrite"}</h2>
-    <p>${f.in_vault_file && f.in_working_tree ? (D.vault_file_tracked ? "It is also the local vault, so Ashline does not rewrite it. Untrack it with git rm --cached .env." : VAULT_KEPT) : f.in_working_tree ? "Run a sweep preview to see the change." : "This key is not in the current files, but it is still in git history. Revoke it, then run the Deterministic Check."}</p></div>`;
+  } else main = `<div class="empty pane"><h2>${f.in_vault_file && f.in_working_tree ? (D.vault_file_tracked ? "This .env file is committed" : "Kept in .env (local vault)") : f.in_working_tree ? "No preview yet" : f.encoded_in_file ? "Replace this one by hand" : "Nothing to rewrite"}</h2>
+    <p>${f.in_vault_file && f.in_working_tree ? (D.vault_file_tracked ? "It is also the local vault, so Ashline does not rewrite it. Untrack it with git rm --cached .env." : VAULT_KEPT) : f.in_working_tree ? "Run a sweep preview to see the change." : f.encoded_in_file ? "The file holds this key in base64, URL or hex form, which Ashline does not rewrite. Edit the file yourself, then revoke the key." : "This key is not in the current files, but it is still in git history. Revoke it, then run the Deterministic Check."}</p></div>`;
   const warnings = (p && p.warnings || []).filter(w => w.startsWith(f.handle + " "));
   $("#detail").innerHTML = `
     <div class="d-head"><h1>${esc(f.env_var)}</h1><span class="t2">Leaked ${esc(f.provider)} key in <span class="mono">${esc(f.file_path)}:${f.line}</span></span><div class="d-act">${D.t3_installed ? "" : t3Btn("t3Open", f, "T3 Code (optional)", "quiet")}${promptBtn("promptOpen", f)}${D.t3_installed ? t3Btn("t3Open", f, "Send to T3 Code") : ""}</div></div>

@@ -374,6 +374,24 @@ class TestFlow:
         assert receipt["signature"] == "invalid" and receipt["gate"] == "blocked"
 
 
+class TestEncodedCopy:
+    def test_state(self, repo: Path) -> None:
+        encoded = base64.b64encode(f"user:{GH}".encode()).decode()
+        (repo / "note.yaml").write_text(f"note: {encoded}\n")
+        (repo / "app.py").write_text(f'TOKEN = "{GH}"\nB = "{encoded}"\n')
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-m", "x")
+        session = Session(str(repo))
+
+        def encoded_files() -> set[str]:
+            return {f["file_path"] for f in session.state()["findings"] if f["encoded_in_file"]}
+
+        assert encoded_files() == {"note.yaml"}
+        session.apply({"plan_id": session.preview({})["preview"]["plan_id"]})
+        assert encoded_files() == {"note.yaml", "app.py"}
+        assert session.state()["summary"]["in_working_tree"] == 0
+
+
 def _files(repo: Path) -> dict[str, bytes]:
     return {p.name: p.read_bytes() for p in repo.iterdir() if p.is_file()}
 

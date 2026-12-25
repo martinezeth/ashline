@@ -431,6 +431,32 @@ class TestFileFidelity:
         )
 
 
+    @pytest.mark.parametrize(
+        ("newline", "expected"),
+        [("\r\n", 'a = 1\r\nk = os.environ["T"]\r\n'), ("\n", 'a = 1\nk = os.environ["T"]\n')],
+    )
+    def test_multi_line_value_keeps_line_endings(
+        self, tmp_path: Path, newline: str, expected: str
+    ) -> None:
+        path = tmp_path / "a.py"
+        pem = fakes.private_key()
+        source = f'import os\na = 1\nk = """{pem}"""\n'
+        path.write_bytes(source.replace("\n", newline).encode())
+        finding = _make_finding("SEC-001", "github", str(path), pem)
+        assert apply_edits(str(path), [finding], [], {"SEC-001": "T"}) == (
+            f"import os{newline}{expected}"
+        )
+
+    def test_mixed_line_endings(self, tmp_path: Path) -> None:
+        path = tmp_path / "a.py"
+        pem = fakes.private_key()
+        block = pem.replace("\n", "\r\n")
+        path.write_bytes(f'import os\nk = """{block}"""\r\n'.encode())
+        finding = _make_finding("SEC-001", "github", str(path), pem)
+        result = apply_edits(str(path), [finding], [], {"SEC-001": "T"})
+        assert result == 'import os\nk = os.environ["T"]\r\n'
+
+
 class TestPromptScope:
     def test_context_only_and_relative_paths(self, tmp_path: Path) -> None:
         path = tmp_path / "a.py"

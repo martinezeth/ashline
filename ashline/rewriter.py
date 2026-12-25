@@ -23,10 +23,16 @@ def _effective_ext(file_path: str) -> str:
     return Path(file_path).suffix.lower()
 
 
+def normalize_newlines(text: str) -> str:
+    return text.replace("\r\n", "\n")
+
+
 def redact_snippet(source: str, findings: list[Finding]) -> str:
     result = source
     for finding in sorted(findings, key=lambda f: len(f._raw_value), reverse=True):
-        result = result.replace(finding._raw_value, finding.handle)
+        value = finding._raw_value
+        for form in (value, value.replace("\n", "\r\n")):
+            result = result.replace(form, finding.handle)
     return result
 
 
@@ -283,18 +289,26 @@ def apply_edits(
     otherwise the deterministic rewrite for the file type applies. Warnings go to
     warn, or to stderr without it.
     """
-    original = content = read_source(Path(file_path))
+    source = read_source(Path(file_path))
+    # A file that uses only CRLF is rewritten as LF and converted back at the end.
+    crlf = "\r\n" in source and source.count("\n") == source.count("\r\n")
+    original = content = normalize_newlines(source) if crlf else source
     ext = _effective_ext(file_path)
     edit_map = {e.handle: e for e in edits}
 
     for finding in sorted(findings, key=lambda f: len(f._raw_value), reverse=True):
-        if finding.file_path != file_path or finding._raw_value not in content:
+        if finding.file_path != file_path:
+            continue
+        value = finding._raw_value
+        if value not in content:
+            value = value.replace("\n", "\r\n")
+        if value not in content:
             continue
         env_var = (env_var_map or {}).get(finding.handle, env_var_for(finding))
         edit = edit_map.get(finding.handle)
         snippet = _approved_snippet(edit.snippet, env_var, ext) if edit else None
         content, warning = _replace_secret_in_content(
-            content, finding._raw_value, env_var, ext, snippet
+            content, value, env_var, ext, snippet
         )
         if warning:
             where = f"{file_path}:{finding.line}"
@@ -306,7 +320,7 @@ def apply_edits(
 
     if ext == ".py" and content != original and re.search(r"\bos\.(environ|getenv)\b", content):
         content = _ensure_python_import_os(content)
-    return content
+    return content.replace("\n", "\r\n") if crlf else content
 
 
 def _context_around_handles(redacted: str, handles: list[str]) -> str:
