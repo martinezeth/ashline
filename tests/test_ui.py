@@ -269,7 +269,7 @@ class TestFlow:
         assert {f["provider"] for f in state["findings"]} == {"github", "stripe"}
         assert all(f["fingerprint"].startswith("hmac-sha256:") for f in state["findings"])
         openai = next(p for p in state["providers"] if p["id"] == "openai")
-        assert openai["key_present"] is True and openai["model"] == ""
+        assert openai["model"] == ""
 
         before = {p.name: p.read_bytes() for p in repo.iterdir() if p.is_file()}
         body = {"provider": "openai", "model": "test-model"}

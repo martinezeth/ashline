@@ -5,7 +5,7 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from ashline.verifiers.base import get_verifier
+from ashline.verifiers.base import VerifyResult, get_verifier
 
 
 def _mock_client(responses: list[httpx.Response]) -> httpx.Client:
@@ -21,96 +21,57 @@ def _mock_client(responses: list[httpx.Response]) -> httpx.Client:
 
 
 # ---------------------------------------------------------------------------
-# GitHub
-# ---------------------------------------------------------------------------
-
-
-def test_github_revoked_and_new_live() -> None:
-    client = _mock_client([httpx.Response(401), httpx.Response(200, json={"login": "user"})])
-    from ashline.verifiers.github import GitHubVerifier
-
-    result = GitHubVerifier.verify("old_token", new_key="new_token", http_client=client)
-    assert result.old_key_status == "revoked"
-    assert result.old_http_code == 401
-    assert result.new_key_status == "live"
-    assert result.new_http_code == 200
-    assert result.agent_claim_verified is True
-
-
-def test_github_old_still_live() -> None:
-    client = _mock_client([httpx.Response(200, json={"login": "u"})])
-    from ashline.verifiers.github import GitHubVerifier
-
-    result = GitHubVerifier.verify("old_token", http_client=client)
-    assert result.old_key_status == "live"
-    assert result.agent_claim_verified is False
-
-
-def test_github_rate_limited() -> None:
-    client = _mock_client([httpx.Response(429)])
-    from ashline.verifiers.github import GitHubVerifier
-
-    result = GitHubVerifier.verify("old_token", http_client=client)
-    assert result.old_key_status == "unknown"
-    assert result.old_http_code == 429
-
-
-def test_github_server_error() -> None:
-    client = _mock_client([httpx.Response(500)])
-    from ashline.verifiers.github import GitHubVerifier
-
-    result = GitHubVerifier.verify("old_token", http_client=client)
-    assert result.old_key_status == "unknown"
-    assert result.old_http_code == 500
-
-
-# ---------------------------------------------------------------------------
 # AWS IAM (SigV4)
 # ---------------------------------------------------------------------------
 
 AWS_KEY = "AKIAIOSFODNN7EXAMPLE:wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
 
+# provider -> (old key, new key, reply for a dead key, its HTTP status)
+_CASES = {
+    "github": ("old_token", "new_token", {"status_code": 401}),
+    "aws": (AWS_KEY, AWS_KEY, {"status_code": 403, "text": "<Code>InvalidClientTokenId</Code>"}),
+    "stripe": ("sk_old", "sk_new", {"status_code": 401}),
+    "openai": ("sk-proj-old", "sk-proj-new", {"status_code": 401}),
+    "anthropic": ("sk-ant-old", "sk-ant-new", {"status_code": 401}),
+    "slack": (
+        "xoxb-old",
+        "xoxb-new",
+        {"status_code": 200, "json": {"ok": False, "error": "invalid_auth"}},
+    ),
+}
 
-def test_aws_revoked_and_new_live() -> None:
-    client = _mock_client([
-        httpx.Response(403, text="<Error><Code>InvalidClientTokenId</Code></Error>"),
-        httpx.Response(200, text="<GetCallerIdentityResult/>"),
-    ])
-    from ashline.verifiers.aws_iam import AWSIAMVerifier
 
-    result = AWSIAMVerifier.verify(AWS_KEY, new_key=AWS_KEY, http_client=client)
-    assert result.old_key_status == "revoked"
-    assert result.old_http_code == 403
-    assert result.new_key_status == "live"
-    assert result.new_http_code == 200
+def _verify(
+    provider: str, *replies: httpx.Response, new_key: str | None = None
+) -> VerifyResult:
+    verifier = get_verifier(provider)
+    assert verifier is not None
+    client = _mock_client(list(replies))
+    return verifier.verify(_CASES[provider][0], new_key=new_key, http_client=client)
+
+
+@pytest.mark.parametrize("provider", _CASES)
+def test_revoked_and_new_live(provider: str) -> None:
+    _, new_key, dead = _CASES[provider]
+    replies = httpx.Response(**dead), httpx.Response(200, json={"ok": True})
+    result = _verify(provider, *replies, new_key=new_key)
+    assert (result.old_key_status, result.old_http_code) == ("revoked", dead["status_code"])
+    assert (result.new_key_status, result.new_http_code) == ("live", 200)
     assert result.agent_claim_verified is True
 
 
-def test_aws_old_still_live() -> None:
-    client = _mock_client([httpx.Response(200, text="<GetCallerIdentityResult/>")])
-    from ashline.verifiers.aws_iam import AWSIAMVerifier
-
-    result = AWSIAMVerifier.verify(AWS_KEY, http_client=client)
-    assert result.old_key_status == "live"
-    assert result.agent_claim_verified is False
+@pytest.mark.parametrize("provider", _CASES)
+def test_old_still_live(provider: str) -> None:
+    result = _verify(provider, httpx.Response(200, json={"ok": True}))
+    assert (result.old_key_status, result.agent_claim_verified) == ("live", False)
 
 
-def test_aws_rate_limited() -> None:
-    client = _mock_client([httpx.Response(429)])
-    from ashline.verifiers.aws_iam import AWSIAMVerifier
+@pytest.mark.parametrize("status", [429, 500])
+@pytest.mark.parametrize("provider", _CASES)
+def test_no_verdict_is_unknown(provider: str, status: int) -> None:
+    result = _verify(provider, httpx.Response(status))
+    assert (result.old_key_status, result.old_http_code) == ("unknown", status)
 
-    result = AWSIAMVerifier.verify(AWS_KEY, http_client=client)
-    assert result.old_key_status == "unknown"
-    assert result.old_http_code == 429
-
-
-def test_aws_server_error() -> None:
-    client = _mock_client([httpx.Response(500)])
-    from ashline.verifiers.aws_iam import AWSIAMVerifier
-
-    result = AWSIAMVerifier.verify(AWS_KEY, http_client=client)
-    assert result.old_key_status == "unknown"
-    assert result.old_http_code == 500
 
 
 def test_aws_403_without_invalid_token() -> None:
@@ -125,135 +86,8 @@ def test_aws_403_without_invalid_token() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Stripe
-# ---------------------------------------------------------------------------
-
-
-def test_stripe_revoked_and_new_live() -> None:
-    client = _mock_client([httpx.Response(401), httpx.Response(200, json={"object": "balance"})])
-    from ashline.verifiers.stripe import StripeVerifier
-
-    result = StripeVerifier.verify("sk_old", new_key="sk_new", http_client=client)
-    assert result.old_key_status == "revoked"
-    assert result.old_http_code == 401
-    assert result.new_key_status == "live"
-    assert result.new_http_code == 200
-    assert result.agent_claim_verified is True
-
-
-def test_stripe_old_still_live() -> None:
-    client = _mock_client([httpx.Response(200, json={"object": "balance"})])
-    from ashline.verifiers.stripe import StripeVerifier
-
-    result = StripeVerifier.verify("sk_live", http_client=client)
-    assert result.old_key_status == "live"
-    assert result.agent_claim_verified is False
-
-
-def test_stripe_rate_limited() -> None:
-    client = _mock_client([httpx.Response(429)])
-    from ashline.verifiers.stripe import StripeVerifier
-
-    result = StripeVerifier.verify("sk_x", http_client=client)
-    assert result.old_key_status == "unknown"
-    assert result.old_http_code == 429
-
-
-def test_stripe_server_error() -> None:
-    client = _mock_client([httpx.Response(500)])
-    from ashline.verifiers.stripe import StripeVerifier
-
-    result = StripeVerifier.verify("sk_x", http_client=client)
-    assert result.old_key_status == "unknown"
-    assert result.old_http_code == 500
-
-
-# ---------------------------------------------------------------------------
-# OpenAI
-# ---------------------------------------------------------------------------
-
-
-def test_openai_revoked_and_new_live() -> None:
-    client = _mock_client([httpx.Response(401), httpx.Response(200, json={"data": []})])
-    from ashline.verifiers.openai import OpenAIVerifier
-
-    result = OpenAIVerifier.verify("sk-proj-old", new_key="sk-proj-new", http_client=client)
-    assert result.old_key_status == "revoked"
-    assert result.old_http_code == 401
-    assert result.new_key_status == "live"
-    assert result.new_http_code == 200
-    assert result.agent_claim_verified is True
-
-
-def test_openai_old_still_live() -> None:
-    client = _mock_client([httpx.Response(200, json={"data": []})])
-    from ashline.verifiers.openai import OpenAIVerifier
-
-    result = OpenAIVerifier.verify("sk-old", http_client=client)
-    assert result.old_key_status == "live"
-    assert result.agent_claim_verified is False
-
-
-def test_openai_rate_limited() -> None:
-    client = _mock_client([httpx.Response(429)])
-    from ashline.verifiers.openai import OpenAIVerifier
-
-    result = OpenAIVerifier.verify("sk-x", http_client=client)
-    assert result.old_key_status == "unknown"
-    assert result.old_http_code == 429
-
-
-def test_openai_server_error() -> None:
-    client = _mock_client([httpx.Response(500)])
-    from ashline.verifiers.openai import OpenAIVerifier
-
-    result = OpenAIVerifier.verify("sk-x", http_client=client)
-    assert result.old_key_status == "unknown"
-    assert result.old_http_code == 500
-
-
-# ---------------------------------------------------------------------------
 # Anthropic
 # ---------------------------------------------------------------------------
-
-
-def test_anthropic_revoked_and_new_live() -> None:
-    client = _mock_client([httpx.Response(401), httpx.Response(200, json={"data": []})])
-    from ashline.verifiers.anthropic import AnthropicVerifier
-
-    result = AnthropicVerifier.verify("sk-ant-old", new_key="sk-ant-new", http_client=client)
-    assert result.old_key_status == "revoked"
-    assert result.old_http_code == 401
-    assert result.new_key_status == "live"
-    assert result.new_http_code == 200
-    assert result.agent_claim_verified is True
-
-
-def test_anthropic_old_still_live() -> None:
-    client = _mock_client([httpx.Response(200, json={"data": []})])
-    from ashline.verifiers.anthropic import AnthropicVerifier
-
-    result = AnthropicVerifier.verify("sk-ant-old", http_client=client)
-    assert result.old_key_status == "live"
-    assert result.agent_claim_verified is False
-
-
-def test_anthropic_rate_limited() -> None:
-    client = _mock_client([httpx.Response(429)])
-    from ashline.verifiers.anthropic import AnthropicVerifier
-
-    result = AnthropicVerifier.verify("sk-x", http_client=client)
-    assert result.old_key_status == "unknown"
-    assert result.old_http_code == 429
-
-
-def test_anthropic_server_error() -> None:
-    client = _mock_client([httpx.Response(500)])
-    from ashline.verifiers.anthropic import AnthropicVerifier
-
-    result = AnthropicVerifier.verify("sk-x", http_client=client)
-    assert result.old_key_status == "unknown"
-    assert result.old_http_code == 500
 
 
 def test_anthropic_sends_correct_headers() -> None:
@@ -270,53 +104,6 @@ def test_anthropic_sends_correct_headers() -> None:
     req = captured_requests[0]
     assert req.headers["x-api-key"] == "sk-ant-test"
     assert req.headers["anthropic-version"] == "2023-06-01"
-
-
-# ---------------------------------------------------------------------------
-# Slack
-# ---------------------------------------------------------------------------
-
-
-def test_slack_revoked_and_new_live() -> None:
-    client = _mock_client([
-        httpx.Response(200, json={"ok": False, "error": "invalid_auth"}),
-        httpx.Response(200, json={"ok": True, "team": "test"}),
-    ])
-    from ashline.verifiers.slack import SlackVerifier
-
-    result = SlackVerifier.verify("xoxb-old", new_key="xoxb-new", http_client=client)
-    assert result.old_key_status == "revoked"
-    assert result.old_http_code == 200
-    assert result.new_key_status == "live"
-    assert result.new_http_code == 200
-    assert result.agent_claim_verified is True
-
-
-def test_slack_old_still_live() -> None:
-    client = _mock_client([httpx.Response(200, json={"ok": True, "team": "test"})])
-    from ashline.verifiers.slack import SlackVerifier
-
-    result = SlackVerifier.verify("xoxb-old", http_client=client)
-    assert result.old_key_status == "live"
-    assert result.agent_claim_verified is False
-
-
-def test_slack_rate_limited() -> None:
-    client = _mock_client([httpx.Response(429)])
-    from ashline.verifiers.slack import SlackVerifier
-
-    result = SlackVerifier.verify("xoxb-x", http_client=client)
-    assert result.old_key_status == "unknown"
-    assert result.old_http_code == 429
-
-
-def test_slack_server_error() -> None:
-    client = _mock_client([httpx.Response(500)])
-    from ashline.verifiers.slack import SlackVerifier
-
-    result = SlackVerifier.verify("xoxb-x", http_client=client)
-    assert result.old_key_status == "unknown"
-    assert result.old_http_code == 500
 
 
 # ---------------------------------------------------------------------------

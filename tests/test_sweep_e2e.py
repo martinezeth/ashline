@@ -12,7 +12,8 @@ import pytest
 import respx
 from typer.testing import CliRunner, Result
 
-from ashline.cli import _get_repo_name, app
+from ashline.cli import app
+from ashline.engine import get_repo_name
 from ashline.receipt import (
     create_receipt,
     generate_keypair,
@@ -559,7 +560,7 @@ def test_tracebacks_never_show_locals() -> None:
 )
 def test_repo_name_never_contains_credentials(repo: Path, url: str, expected: str) -> None:
     _git(repo, "remote", "add", "origin", url)
-    assert _get_repo_name(str(repo)) == expected
+    assert get_repo_name(str(repo)) == expected
 
 
 def test_action_scripts_do_not_interpolate_expressions() -> None:

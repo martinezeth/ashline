@@ -44,9 +44,3 @@ class AWSVault:
             return True
         except Exception:
             return False
-
-    def run_env_hint(self, key: str) -> str:
-        return (
-            f"aws secretsmanager get-secret-value --secret-id {key}"
-            " --query SecretString --output text"
-        )

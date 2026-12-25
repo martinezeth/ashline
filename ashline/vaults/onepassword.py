@@ -52,6 +52,3 @@ class OnePasswordVault:
 
     def exists(self, key: str) -> bool:
         return _run_op(["item", "get", key, "--vault=ashline"]).returncode == 0
-
-    def run_env_hint(self, key: str) -> str:
-        return f'op read "op://ashline/{key}/password"'

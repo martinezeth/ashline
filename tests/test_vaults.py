@@ -101,14 +101,6 @@ class TestLocalVault:
         vault = LocalVault(env_path=env_path)
         assert vault.exists("MISSING") is False
 
-    def test_run_env_hint(self) -> None:
-        from ashline.vaults.local import LocalVault
-
-        vault = LocalVault()
-        hint = vault.run_env_hint("MY_KEY")
-        assert "MY_KEY" in hint
-        assert "export" in hint
-
 
 class TestOnePasswordVault:
     def test_put_pipes_via_stdin(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -174,14 +166,6 @@ class TestOnePasswordVault:
         monkeypatch.setattr(subprocess, "run", mock_run)
         vault = OnePasswordVault()
         assert vault.exists("KEY") is False
-
-    def test_run_env_hint(self) -> None:
-        from ashline.vaults.onepassword import OnePasswordVault
-
-        vault = OnePasswordVault()
-        hint = vault.run_env_hint("MY_KEY")
-        assert "op read" in hint
-        assert "MY_KEY" in hint
 
 
 class TestAWSVault:
@@ -255,15 +239,6 @@ class TestAWSVault:
 
         with pytest.raises(RuntimeError, match="boto3 is required"):
             AWSVault()
-
-    def test_run_env_hint(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        self._mock_boto3(monkeypatch)
-        from ashline.vaults.aws import AWSVault
-
-        vault = AWSVault()
-        hint = vault.run_env_hint("KEY")
-        assert "aws secretsmanager" in hint
-        assert "KEY" in hint
 
 
 class TestVaultSecretIsolation:

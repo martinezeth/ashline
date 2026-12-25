@@ -14,7 +14,6 @@ from rich.markup import escape
 from rich.table import Table
 
 from ashline import __version__
-from ashline.engine import get_repo_name as _get_repo_name  # noqa: F401
 
 if TYPE_CHECKING:
     from ashline.scanner import Finding

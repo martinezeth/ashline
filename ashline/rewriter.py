@@ -306,14 +306,6 @@ def apply_edits(
     return content
 
 
-def apply_deterministic_edits(
-    file_path: str,
-    findings: list[Finding],
-    env_var_map: dict[str, str] | None = None,
-) -> str:
-    return apply_edits(file_path, findings, [], env_var_map)
-
-
 def _context_around_handles(redacted: str, handles: list[str]) -> str:
     lines = redacted.splitlines()
     keep: set[int] = set()

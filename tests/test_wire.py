@@ -214,46 +214,6 @@ class TestMultipleSecrets:
         assert wg.wire_secrets_sent == 0
 
 
-class TestUnregister:
-    def test_unregistered_secret_passes(self) -> None:
-        wg = LeakGuard()
-        wg.register(SECRET)
-        wg.unregister(SECRET)
-        client, state = _make_client(wg)
-        client.post("http://example.com/api", json={"key": SECRET})
-        assert state["called"]
-        assert wg.wire_secrets_sent == 0
-
-    def test_unregister_nonexistent_does_not_raise(self) -> None:
-        wg = LeakGuard()
-        wg.unregister("does-not-exist")
-        assert wg.wire_secrets_sent == 0
-
-
-class TestAsyncHook:
-    @pytest.mark.anyio
-    async def test_async_hook_blocks_secret(self) -> None:
-        wg = LeakGuard()
-        wg.register(SECRET)
-
-        called = False
-
-        async def handler(request: httpx.Request) -> httpx.Response:
-            nonlocal called
-            called = True
-            return httpx.Response(200)
-
-        client = httpx.AsyncClient(
-            transport=httpx.MockTransport(handler),
-            event_hooks={"request": [wg.async_request_hook]},
-        )
-        with pytest.raises(WireLeakError):
-            await client.post("http://example.com/api", json={"key": SECRET})
-        assert not called
-        assert wg.wire_secrets_sent == 1
-        await client.aclose()
-
-
 def _hex_escape(s: str) -> str:
     return "".join(f"\\u{ord(c):04x}" for c in s)
 
@@ -332,21 +292,6 @@ class TestEncodingBypasses:
                 "http://example.com/api", content=b"zz", headers={"Content-Encoding": "gzip"}
             )
         assert not state["called"]
-
-    @pytest.mark.anyio
-    async def test_async_streaming_body_blocked(self) -> None:
-        wg = LeakGuard()
-        wg.register(SECRET)
-
-        async def body():  # type: ignore[no-untyped-def]
-            yield SECRET.encode()
-
-        async with httpx.AsyncClient(
-            transport=httpx.MockTransport(lambda r: httpx.Response(200)),
-            event_hooks={"request": [wg.async_request_hook]},
-        ) as client:
-            with pytest.raises(WireLeakError):
-                await client.post("http://example.com/api", content=body())
 
     def test_redirect_target_is_scanned(self) -> None:
         wg = LeakGuard()

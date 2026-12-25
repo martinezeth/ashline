@@ -278,7 +278,6 @@ class Session:
             {
                 "id": name,
                 "label": labels[name],
-                "available": available[name],
                 "note": "" if available[name] else needs[name],
             }
             for name in VAULT_NAMES
@@ -290,12 +289,8 @@ class Session:
                 "id": name,
                 "label": _PROVIDER_LABELS.get(name, name),
                 "model": (os.environ.get("ASHLINE_MODEL") or "").strip(),
-                "key_env": _KEY_ENVS[name][0],
-                "key_present": any(os.environ.get(env) for env in _KEY_ENVS[name]),
                 "needs_base_url": not defaults["base_url"]
                 and not os.environ.get("ASHLINE_BASE_URL"),
-                "ready": any(os.environ.get(env) for env in _KEY_ENVS[name])
-                or (not defaults["base_url"] and bool(os.environ.get("ASHLINE_BASE_URL"))),
             }
             for name, defaults in PROVIDER_DEFAULTS.items()
         ]

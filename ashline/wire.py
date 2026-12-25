@@ -115,9 +115,6 @@ class LeakGuard:
         if secret:
             self._secrets[secret] = _Needles(secret)
 
-    def unregister(self, secret: str) -> None:
-        self._secrets.pop(secret, None)
-
     def contains_secret(self, text: str) -> bool:
         """Whether text holds a registered secret in any recognised encoding."""
         if not self._secrets:
@@ -156,6 +153,3 @@ class LeakGuard:
 
     def request_hook(self, request: httpx.Request) -> None:
         self._scan_request(request, request.read())
-
-    async def async_request_hook(self, request: httpx.Request) -> None:
-        self._scan_request(request, await request.aread())

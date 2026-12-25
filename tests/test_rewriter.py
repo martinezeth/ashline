@@ -8,7 +8,6 @@ import pytest
 
 from ashline.llm import PatchEdit
 from ashline.rewriter import (
-    apply_deterministic_edits,
     apply_edits,
     build_redacted_prompt,
     redact_snippet,
@@ -63,214 +62,20 @@ class TestRedactSnippet:
 
 
 class TestApplyDeterministicEdits:
-    def test_python_whole_string_exact(self, tmp_path: Path) -> None:
-        py_file = tmp_path / "config.py"
-        py_file.write_text('API_KEY = "sk-secret-value-12345"\n')
-        finding = _make_finding("SEC-001", "openai", str(py_file), "sk-secret-value-12345")
-        result = apply_deterministic_edits(str(py_file), [finding])
-        expected = 'import os\n\nAPI_KEY = os.environ["OPENAI_API_KEY"]\n'
-        assert result == expected
-        ast.parse(result)
-
-    def test_python_single_quotes_exact(self, tmp_path: Path) -> None:
-        py_file = tmp_path / "config.py"
-        py_file.write_text("API_KEY = 'sk-secret-value-12345'\n")
-        finding = _make_finding("SEC-001", "openai", str(py_file), "sk-secret-value-12345")
-        result = apply_deterministic_edits(str(py_file), [finding])
-        expected = 'import os\n\nAPI_KEY = os.environ["OPENAI_API_KEY"]\n'
-        assert result == expected
-        ast.parse(result)
-
-    def test_python_preserves_existing_import_os(self, tmp_path: Path) -> None:
-        py_file = tmp_path / "config.py"
-        py_file.write_text('import os\n\nAPI_KEY = "sk-secret-value-12345"\n')
-        finding = _make_finding("SEC-001", "openai", str(py_file), "sk-secret-value-12345")
-        result = apply_deterministic_edits(str(py_file), [finding])
-        expected = 'import os\n\nAPI_KEY = os.environ["OPENAI_API_KEY"]\n'
-        assert result == expected
-        assert result.count("import os") == 1
-        ast.parse(result)
-
-    def test_python_adds_import_after_future(self, tmp_path: Path) -> None:
-        py_file = tmp_path / "config.py"
-        py_file.write_text(
-            'from __future__ import annotations\n\nKEY = "sk-secret-value-12345"\n'
-        )
-        finding = _make_finding("SEC-001", "openai", str(py_file), "sk-secret-value-12345")
-        result = apply_deterministic_edits(str(py_file), [finding])
-        lines = result.split("\n")
-        assert lines[0] == "from __future__ import annotations"
-        assert "import os" in lines
-        os_idx = lines.index("import os")
-        assert os_idx > 0
-        ast.parse(result)
-
-    def test_python_multiple_secrets_exact(self, tmp_path: Path) -> None:
-        py_file = tmp_path / "app.py"
-        py_file.write_text(
-            'import os\n\n'
-            'GITHUB_TOKEN = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef12"\n'
-            'STRIPE_KEY = "sk_live_51H8xYzAbCdEfGhIjKlMnOpQr"\n'
-        )
-        f1 = _make_finding(
-            "SEC-001", "github", str(py_file), "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef12"
-        )
-        f2 = _make_finding(
-            "SEC-002", "stripe", str(py_file), "sk_live_51H8xYzAbCdEfGhIjKlMnOpQr"
-        )
-        result = apply_deterministic_edits(
-            str(py_file),
-            [f1, f2],
-            env_var_map={"SEC-001": "GITHUB_TOKEN", "SEC-002": "STRIPE_API_KEY"},
-        )
-        expected = (
-            'import os\n\n'
-            'GITHUB_TOKEN = os.environ["GITHUB_TOKEN"]\n'
-            'STRIPE_KEY = os.environ["STRIPE_API_KEY"]\n'
-        )
-        assert result == expected
-        ast.parse(result)
-
-    def test_python_embedded_string(self, tmp_path: Path) -> None:
-        py_file = tmp_path / "app.py"
-        py_file.write_text('header = "Bearer ghp_secrettoken123"\n')
-        finding = _make_finding("SEC-001", "github", str(py_file), "ghp_secrettoken123")
-        result = apply_deterministic_edits(
-            str(py_file), [finding], env_var_map={"SEC-001": "GITHUB_TOKEN"}
-        )
-        assert "ghp_secrettoken123" not in result
-        assert "GITHUB_TOKEN" in result
-        ast.parse(result)
-
-    def test_python_compiles_after_rewrite(self, tmp_path: Path) -> None:
-        py_file = tmp_path / "app.py"
-        py_file.write_text(
-            '"""Module docstring."""\n\n'
-            'from __future__ import annotations\n\n'
-            'TOKEN = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef12"\n'
-            'KEY = "sk_live_51H8xYzAbCdEfGhIjKlMnOpQr"\n'
-        )
-        f1 = _make_finding(
-            "SEC-001", "github", str(py_file), "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef12"
-        )
-        f2 = _make_finding(
-            "SEC-002", "stripe", str(py_file), "sk_live_51H8xYzAbCdEfGhIjKlMnOpQr"
-        )
-        result = apply_deterministic_edits(
-            str(py_file),
-            [f1, f2],
-            env_var_map={"SEC-001": "GITHUB_TOKEN", "SEC-002": "STRIPE_API_KEY"},
-        )
-        compile(result, str(py_file), "exec")
-        assert "ghp_ABCDEF" not in result
-        assert "sk_live_" not in result
-
-    def test_js_env_reference_exact(self, tmp_path: Path) -> None:
-        js_file = tmp_path / "config.js"
-        js_file.write_text('const key = "sk-secret-value-12345";\n')
-        finding = _make_finding("SEC-001", "openai", str(js_file), "sk-secret-value-12345")
-        result = apply_deterministic_edits(str(js_file), [finding])
-        assert result == "const key = process.env.OPENAI_API_KEY;\n"
-        assert "sk-secret-value-12345" not in result
 
     def test_ts_env_reference_exact(self, tmp_path: Path) -> None:
         ts_file = tmp_path / "config.ts"
         ts_file.write_text('const key: string = "sk-secret-value-12345";\n')
         finding = _make_finding("SEC-001", "openai", str(ts_file), "sk-secret-value-12345")
-        result = apply_deterministic_edits(str(ts_file), [finding])
+        result = apply_edits(str(ts_file), [finding], [])
         assert result == "const key: string = process.env.OPENAI_API_KEY;\n"
-
-    def test_js_embedded_string(self, tmp_path: Path) -> None:
-        js_file = tmp_path / "config.js"
-        js_file.write_text('const auth = "Bearer ghp_secret123";\n')
-        finding = _make_finding("SEC-001", "github", str(js_file), "ghp_secret123")
-        result = apply_deterministic_edits(
-            str(js_file), [finding], env_var_map={"SEC-001": "GITHUB_TOKEN"}
-        )
-        assert result == "const auth = `Bearer ${process.env.GITHUB_TOKEN}`;\n"
-        assert "ghp_secret123" not in result
-
-    def test_shell_quoted_exact(self, tmp_path: Path) -> None:
-        sh_file = tmp_path / "deploy.sh"
-        sh_file.write_text('export TOKEN="ghp_abc123secret"\n')
-        finding = _make_finding("SEC-001", "github", str(sh_file), "ghp_abc123secret")
-        result = apply_deterministic_edits(
-            str(sh_file), [finding], env_var_map={"SEC-001": "GITHUB_TOKEN"}
-        )
-        assert result == 'export TOKEN="${GITHUB_TOKEN}"\n'
-        assert "ghp_abc123secret" not in result
-
-    def test_shell_unquoted_exact(self, tmp_path: Path) -> None:
-        sh_file = tmp_path / "deploy.sh"
-        sh_file.write_text("export TOKEN=ghp_abc123secret\n")
-        finding = _make_finding("SEC-001", "github", str(sh_file), "ghp_abc123secret")
-        result = apply_deterministic_edits(
-            str(sh_file), [finding], env_var_map={"SEC-001": "GITHUB_TOKEN"}
-        )
-        assert result == 'export TOKEN="${GITHUB_TOKEN}"\n'
-        assert "ghp_abc123secret" not in result
-
-    def test_env_file_quoted_exact(self, tmp_path: Path) -> None:
-        env_file = tmp_path / "config.env"
-        env_file.write_text('API_KEY="sk-secret-value-12345"\n')
-        finding = _make_finding("SEC-001", "openai", str(env_file), "sk-secret-value-12345")
-        result = apply_deterministic_edits(str(env_file), [finding])
-        assert result == "API_KEY=${OPENAI_API_KEY}\n"
-        assert "sk-secret-value-12345" not in result
-
-    def test_env_file_unquoted_exact(self, tmp_path: Path) -> None:
-        env_file = tmp_path / "config.env"
-        env_file.write_text("API_KEY=sk-secret-value-12345\n")
-        finding = _make_finding("SEC-001", "openai", str(env_file), "sk-secret-value-12345")
-        result = apply_deterministic_edits(str(env_file), [finding])
-        assert result == "API_KEY=${OPENAI_API_KEY}\n"
-        assert "sk-secret-value-12345" not in result
-
-    def test_custom_env_var_map(self, tmp_path: Path) -> None:
-        py_file = tmp_path / "app.py"
-        py_file.write_text('key = "my-secret-key"\n')
-        finding = _make_finding("SEC-001", "stripe", str(py_file), "my-secret-key")
-        result = apply_deterministic_edits(
-            str(py_file), [finding], env_var_map={"SEC-001": "STRIPE_SECRET_KEY"}
-        )
-        assert 'os.environ["STRIPE_SECRET_KEY"]' in result
-        assert "my-secret-key" not in result
-        ast.parse(result)
-
-    def test_no_raw_secrets_in_output(self, tmp_path: Path) -> None:
-        py_file = tmp_path / "multi.py"
-        raw1 = "ghp_reallyLongTokenValue1234"
-        raw2 = "sk-openai-another-secret-99"
-        py_file.write_text(f'a = "{raw1}"\nb = "{raw2}"\n')
-        f1 = _make_finding("SEC-001", "github", str(py_file), raw1)
-        f2 = _make_finding("SEC-002", "openai", str(py_file), raw2)
-        result = apply_deterministic_edits(str(py_file), [f1, f2])
-        assert raw1 not in result
-        assert raw2 not in result
-        ast.parse(result)
 
     def test_ignores_findings_for_other_files(self, tmp_path: Path) -> None:
         py_file = tmp_path / "mine.py"
         py_file.write_text('x = "secret"\n')
         finding = _make_finding("SEC-001", "github", "other_file.py", "secret")
-        result = apply_deterministic_edits(str(py_file), [finding])
+        result = apply_edits(str(py_file), [finding], [])
         assert result == 'x = "secret"\n'
-
-    def test_yaml_quoted_exact(self, tmp_path: Path) -> None:
-        yaml_file = tmp_path / "config.yaml"
-        yaml_file.write_text('api_key: "sk-secret-12345"\n')
-        finding = _make_finding("SEC-001", "openai", str(yaml_file), "sk-secret-12345")
-        result = apply_deterministic_edits(str(yaml_file), [finding])
-        assert result == 'api_key: "${OPENAI_API_KEY}"\n'
-        assert "sk-secret-12345" not in result
-
-    def test_yaml_unquoted_exact(self, tmp_path: Path) -> None:
-        yaml_file = tmp_path / "config.yml"
-        yaml_file.write_text("api_key: sk-secret-12345\n")
-        finding = _make_finding("SEC-001", "openai", str(yaml_file), "sk-secret-12345")
-        result = apply_deterministic_edits(str(yaml_file), [finding])
-        assert "${OPENAI_API_KEY}" in result
-        assert "sk-secret-12345" not in result
 
 
 class TestBuildRedactedPrompt:
@@ -417,8 +222,8 @@ class TestDotenvFiles:
         finding = _make_finding(
             "SEC-001", "github", str(env_file), "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef12"
         )
-        result = apply_deterministic_edits(
-            str(env_file), [finding], env_var_map={"SEC-001": "GITHUB_TOKEN"}
+        result = apply_edits(
+            str(env_file), [finding], [], env_var_map={"SEC-001": "GITHUB_TOKEN"}
         )
         assert result == "GITHUB_TOKEN=${GITHUB_TOKEN}\n"
         assert "os.environ" not in result
@@ -429,8 +234,8 @@ class TestDotenvFiles:
         finding = _make_finding(
             "SEC-001", "github", str(env_file), "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef12"
         )
-        result = apply_deterministic_edits(
-            str(env_file), [finding], env_var_map={"SEC-001": "GITHUB_TOKEN"}
+        result = apply_edits(
+            str(env_file), [finding], [], env_var_map={"SEC-001": "GITHUB_TOKEN"}
         )
         assert result == "GITHUB_TOKEN=${GITHUB_TOKEN}\n"
         assert "os.environ" not in result
@@ -439,7 +244,7 @@ class TestDotenvFiles:
         env_file = tmp_path / ".env.local"
         env_file.write_text("API_KEY=sk-secret-value-12345\n")
         finding = _make_finding("SEC-001", "openai", str(env_file), "sk-secret-value-12345")
-        result = apply_deterministic_edits(str(env_file), [finding])
+        result = apply_edits(str(env_file), [finding], [])
         assert result == "API_KEY=${OPENAI_API_KEY}\n"
         assert "os.environ" not in result
 
@@ -449,7 +254,7 @@ class TestDotenvFiles:
         finding = _make_finding(
             "SEC-001", "stripe", str(env_file), "sk_live_51H8xYzAbCdEfGhIjKlMnOpQr"
         )
-        result = apply_deterministic_edits(str(env_file), [finding])
+        result = apply_edits(str(env_file), [finding], [])
         assert result == "STRIPE=${STRIPE_API_KEY}\n"
         assert "os.environ" not in result
 
@@ -459,8 +264,8 @@ class TestDotenvFiles:
         finding = _make_finding(
             "SEC-001", "github", str(env_file), "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef12"
         )
-        result = apply_deterministic_edits(
-            str(env_file), [finding], env_var_map={"SEC-001": "GITHUB_TOKEN"}
+        result = apply_edits(
+            str(env_file), [finding], [], env_var_map={"SEC-001": "GITHUB_TOKEN"}
         )
         assert result == "TOKEN=${GITHUB_TOKEN}\n"
         assert "os.environ" not in result

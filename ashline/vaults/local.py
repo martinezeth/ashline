@@ -166,6 +166,3 @@ class LocalVault:
 
     def exists(self, key: str) -> bool:
         return self.get(key) is not None
-
-    def run_env_hint(self, key: str) -> str:
-        return f"export {key}=$(grep '^{key}=' .env | cut -d= -f2-)"

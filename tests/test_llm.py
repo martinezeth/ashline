@@ -6,7 +6,7 @@ import httpx
 import pytest
 import respx
 
-from ashline.llm import LLMClient, LLMError, PatchEdit, _parse_patch_edits
+from ashline.llm import LLMClient, LLMError, _parse_patch_edits
 from ashline.wire import LeakGuard, WireLeakError
 
 PATCH_JSON = '[{"handle": "SEC-001", "env_var": "API_KEY", "snippet": "os.environ[\\"API_KEY\\"]"}]'
@@ -260,11 +260,6 @@ class TestParsePatchEdits:
         with pytest.raises(json.JSONDecodeError):
             _parse_patch_edits("this is not json at all")
 
-    def test_to_dict(self) -> None:
-        edit = PatchEdit(handle="SEC-001", env_var="MY_KEY", snippet="env['MY_KEY']")
-        d = edit.to_dict()
-        assert d == {"handle": "SEC-001", "env_var": "MY_KEY", "snippet": "env['MY_KEY']"}
-
 
 class TestProviderResolution:
     @respx.mock
@@ -409,4 +404,3 @@ class TestExplicitModelRequired:
         assert all(name in PROVIDER_DEFAULTS for name in COMMON_MODELS)
         ids = [model_id for models in COMMON_MODELS.values() for model_id, _ in models]
         assert len(ids) == len(set(ids)) and all(ids)
-

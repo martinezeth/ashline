@@ -94,9 +94,6 @@ class PatchEdit:
         self.env_var = env_var
         self.snippet = snippet
 
-    def to_dict(self) -> dict[str, str]:
-        return {"handle": self.handle, "env_var": self.env_var, "snippet": self.snippet}
-
 
 def _strip_code_fences(text: str) -> str:
     text = text.strip()
