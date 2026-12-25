@@ -147,10 +147,14 @@ def llm_requested(
 
 
 def _resolve_provider(provider: str | None, base_url: str | None) -> tuple[str, str, str]:
-    if not (provider or "").strip():
+    chosen = (provider or "").strip().lower()
+    if not chosen:
         provider = _env("ASHLINE_PROVIDER")
     if not (base_url or "").strip():
-        base_url = _env("ASHLINE_BASE_URL")
+        # The variable belongs to the provider set next to it. For a provider named by the
+        # caller, it would send that provider's API key to another server.
+        use_env = chosen in ("", "openai-compatible")
+        base_url = _env("ASHLINE_BASE_URL") if use_env else None
 
     if provider is None and base_url:
         provider = "openai-compatible"

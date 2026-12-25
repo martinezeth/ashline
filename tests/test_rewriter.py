@@ -457,6 +457,36 @@ class TestFileFidelity:
         assert result == 'import os\nk = os.environ["T"]\r\n'
 
 
+class TestPrivateKeyInPrompt:
+    PEM = fakes.private_key()
+
+    @pytest.mark.parametrize("end", ["", "\n-----END PRIVATE KEY-----"])
+    @pytest.mark.parametrize("kind", ["", "RSA ", "OPENSSH "])
+    def test_unreported_key_is_a_placeholder(self, tmp_path: Path, kind: str, end: str) -> None:
+        body = "\n".join(self.PEM.splitlines()[1:-1])
+        block = f"-----BEGIN {kind}PRIVATE KEY-----\n{body}" + end.replace("PRI", kind + "PRI")
+        path = tmp_path / "a.py"
+        path.write_text(f'k = "{TOKEN}"\nkey = """{block}"""\n')
+        prompt = build_redacted_prompt(
+            [_make_finding("SEC-001", "github", str(path), TOKEN)], tmp_path
+        )
+        assert 'k = "SEC-001"' in prompt and "[private key]" in prompt
+        assert not [line for line in body.splitlines() if line in prompt]
+
+    def test_other_findings_are_redacted_but_not_listed(self, tmp_path: Path) -> None:
+        path = tmp_path / "a.py"
+        path.write_text(f'k = "{TOKEN}"\no = "{OTHER}"\n')
+        finding = _make_finding("SEC-002", "github", str(path), TOKEN)
+        known = [
+            _make_finding("SEC-001", "github", "old.py", TOKEN),
+            finding,
+            _make_finding("SEC-003", "stripe", "gone.py", OTHER),
+        ]
+        prompt = build_redacted_prompt([finding], tmp_path, known)
+        assert 'k = "SEC-002"\no = "SEC-003"' in prompt
+        assert "- SEC-003" not in prompt and "- SEC-001" not in prompt
+
+
 class TestPromptScope:
     def test_context_only_and_relative_paths(self, tmp_path: Path) -> None:
         path = tmp_path / "a.py"

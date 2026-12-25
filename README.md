@@ -128,6 +128,8 @@ It does not catch:
 - A secret that was encrypted, split into pieces or otherwise transformed.
 - Traffic from other programs, such as your editor or a coding agent.
 
+Every long line of a detected private key counts as a secret of its own. Private key blocks that gitleaks did not report are replaced with a placeholder before any code is quoted.
+
 Also by design:
 
 - The Deterministic Check sends each key to its provider. That is how it works, and Leak Guard does not cover it.
@@ -189,6 +191,8 @@ ashline sweep . --provider openai --model <model-id>
 # A local OpenAI-compatible server
 ashline sweep . --base-url http://localhost:11434/v1 --model <model-id>
 ```
+
+`ASHLINE_BASE_URL` applies to `ASHLINE_PROVIDER` and to `openai-compatible`. If you name another provider with `--provider` or in the UI, its API key goes only to that provider's own server, unless you also pass `--base-url`.
 
 In the UI, the **Rewriter** dropdown starts on **Deterministic (no LLM)**. It lists common models grouped by provider (OpenAI, Anthropic, Google Gemini, xAI), and picking one sets its provider and model ID with no typing. For local servers (Ollama, vLLM) or newer models, choose **Custom model ID (OpenAI-compatible / Ollama / other)...** and enter the provider, base URL if needed, and model ID.
 

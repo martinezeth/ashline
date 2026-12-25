@@ -404,3 +404,45 @@ class TestExplicitModelRequired:
         assert all(name in PROVIDER_DEFAULTS for name in COMMON_MODELS)
         ids = [model_id for models in COMMON_MODELS.values() for model_id, _ in models]
         assert len(ids) == len(set(ids)) and all(ids)
+
+
+class TestBaseUrlFromTheEnvironment:
+    """ASHLINE_BASE_URL must not send one provider's API key to another server."""
+
+    LOCAL = "http://localhost:11434/v1"
+
+    def _host(self, provider: str | None = None, base_url: str | None = None) -> str:
+        with LLMClient(provider=provider, model="m", base_url=base_url) as client:
+            return str(client.describe_request("x")["host"])
+
+    @pytest.mark.parametrize(
+        ("provider", "host"),
+        [
+            ("openai", "api.openai.com"),
+            ("anthropic", "api.anthropic.com"),
+            ("gemini", "generativelanguage.googleapis.com"),
+            ("xai", "api.x.ai"),
+            (" OpenAI ", "api.openai.com"),
+            ("openai-compatible", "localhost:11434"),
+            (None, "localhost:11434"),
+            ("", "localhost:11434"),
+        ],
+    )
+    def test_chosen_provider(
+        self, monkeypatch: pytest.MonkeyPatch, provider: str | None, host: str
+    ) -> None:
+        _clear_env(monkeypatch)
+        monkeypatch.setenv("ASHLINE_BASE_URL", self.LOCAL)
+        assert self._host(provider) == host
+
+    def test_provider_from_the_environment(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _clear_env(monkeypatch)
+        monkeypatch.setenv("ASHLINE_BASE_URL", self.LOCAL)
+        monkeypatch.setenv("ASHLINE_PROVIDER", "openai")
+        assert self._host() == "localhost:11434"
+        assert self._host("anthropic") == "api.anthropic.com"
+
+    def test_explicit_base_url(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _clear_env(monkeypatch)
+        monkeypatch.setenv("ASHLINE_BASE_URL", self.LOCAL)
+        assert self._host("openai", "https://proxy.test/v1") == "proxy.test"

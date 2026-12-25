@@ -524,6 +524,41 @@ class TestSweepWithLLM:
 
 
 
+    @pytest.mark.parametrize("newline", ["\n", "\r\n"])
+    @pytest.mark.parametrize("moved", [False, True])
+    def test_private_key_lines_never_reach_the_model(
+        self, repo: Path, newline: str, moved: bool
+    ) -> None:
+        pem = fakes.private_key()
+        source = f'k = "{GH}"\nafter = 1\nKEY = """{pem}\n"""\n'
+        (repo / "a.py").write_bytes(source.replace("\n", newline).encode())
+        _commit(repo)
+        if moved:
+            _git(repo, "mv", "a.py", "b.py")
+        with respx.mock:
+            llm = respx.post(f"{self.URL}/chat/completions").mock(return_value=self._reply([]))
+            result = _sweep(repo, "--no-verify", "--base-url", self.URL, "--model", "test-model")
+        assert result.exit_code == 0, result.output
+        sent = llm.calls[0].request.content.decode()
+        assert "after = 1" in sent
+        assert not [line for line in pem.splitlines()[1:-1] if line in sent]
+        assert _receipt(repo)["wire_secrets_sent"] == 0
+
+    def test_key_that_is_only_in_history_is_redacted_too(self, repo: Path) -> None:
+        # GH2 was found in b.py only, and a.py is not committed with it.
+        (repo / "a.py").write_text(f'k = "{GH}"\n')
+        (repo / "b.py").write_text(f'k = "{GH2}"\n')
+        _commit(repo)
+        _git(repo, "rm", "b.py")
+        _git(repo, "rm", "--cached", "a.py")
+        (repo / "a.py").write_text(f'k = "{GH}"\nother = "{GH2}"\n')
+        with respx.mock:
+            llm = respx.post(f"{self.URL}/chat/completions").mock(return_value=self._reply([]))
+            result = _sweep(repo, "--no-verify", "--base-url", self.URL, "--model", "test-model")
+        assert result.exit_code == 0 and "LLM error" not in result.output
+        assert GH2 not in llm.calls[0].request.content.decode()
+
+
 @needs_gitleaks
 class TestDeterministicByDefault:
     def _leaky(self, repo: Path) -> None:

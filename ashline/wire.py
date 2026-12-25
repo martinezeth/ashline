@@ -15,6 +15,8 @@ _DECODE_ROUNDS = 3
 _MIN_FUZZY_LEN = 8
 # Raw secrets at least this long are also matched regardless of case.
 _MIN_CASELESS_LEN = 16
+# Lines of a multi-line secret at least this long are secrets of their own.
+_MIN_LINE_LEN = 20
 
 _ESCAPE_RE = re.compile(r"\\(?:u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|([nrtbf\"'\\/]))")
 _SIMPLE_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "b": "\b", "f": "\f"}
@@ -112,8 +114,14 @@ class LeakGuard:
         return self._wire_secrets_sent
 
     def register(self, secret: str) -> None:
-        if secret:
-            self._secrets[secret] = _Needles(secret)
+        """Block secret and, if it has several lines such as a private key, each long line."""
+        if not secret:
+            return
+        self._secrets[secret] = _Needles(secret)
+        lines = [line.strip() for line in _unescape(secret).splitlines()]
+        for line in lines if len(lines) > 1 else ():
+            if len(line) >= _MIN_LINE_LEN and not line.startswith(("-----BEGIN", "-----END")):
+                self._secrets[line] = _Needles(line)
 
     def contains_secret(self, text: str) -> bool:
         """Whether text holds a registered secret in any recognised encoding."""

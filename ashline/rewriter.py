@@ -323,6 +323,14 @@ def apply_edits(
     return content.replace("\n", "\r\n") if crlf else content
 
 
+# A key block that gitleaks did not report. Without an END line it runs to the end of the text.
+_PRIVATE_KEY_RE = re.compile(
+    r"-----BEGIN[^\n-]*PRIVATE KEY[^\n-]*-----.*?"
+    r"(?:-----END[^\n-]*PRIVATE KEY[^\n-]*-----|\Z)",
+    re.DOTALL,
+)
+
+
 def _context_around_handles(redacted: str, handles: list[str]) -> str:
     lines = redacted.splitlines()
     keep: set[int] = set()
@@ -339,11 +347,14 @@ def _context_around_handles(redacted: str, handles: list[str]) -> str:
     return "\n".join(out)
 
 
-def build_redacted_prompt(findings: list[Finding], root: Path | None = None) -> str:
+def build_redacted_prompt(
+    findings: list[Finding], root: Path | None = None, known: list[Finding] | None = None
+) -> str:
     """Describe findings to the LLM: handles plus a few redacted lines around each one.
 
-    Paths are shown relative to root when given. Dotenv content is never included,
-    since it is rewritten deterministically and may hold secrets gitleaks missed.
+    Values of the known findings are redacted too, although those are not described. Paths are
+    shown relative to root when given. Dotenv content is never included, since it is rewritten
+    deterministically and may hold secrets gitleaks missed.
     """
 
     def shown(file_path: str) -> str:
@@ -355,8 +366,12 @@ def build_redacted_prompt(findings: list[Finding], root: Path | None = None) -> 
         path = Path(file_path)
         if not path.is_file() or _effective_ext(file_path) == ".env":
             continue
-        # Redact every known secret, not just the ones reported for this file.
-        redacted = redact_snippet(read_source(path), findings)
+        # Redact every known secret, not just the ones reported for this file. Where several
+        # findings share a value, the first in the list gives the handle.
+        own_first = sorted(findings, key=lambda f: f.file_path != file_path)
+        source = normalize_newlines(read_source(path))
+        redacted = redact_snippet(source, own_first + (known or []))
+        redacted = _PRIVATE_KEY_RE.sub("[private key]", redacted)
         snippet = _context_around_handles(redacted, [f.handle for f in findings])
         if snippet:
             # Undecodable bytes cannot be sent as JSON.

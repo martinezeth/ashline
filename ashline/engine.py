@@ -357,7 +357,7 @@ class Sweep:
             self.vault.check_writable()
 
     def model_prompt(self) -> str:
-        return build_redacted_prompt(self.rewritable, self.scan.root)
+        return build_redacted_prompt(self.rewritable, self.scan.root, self.findings)
 
     def ask_model(self, client: LLMClient) -> None:
         self.edits = client.get_patch_edits(self.model_prompt())

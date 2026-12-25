@@ -225,6 +225,30 @@ _QUOTED = urllib.parse.quote(_TRICKY, safe="")
 _B64 = base64.b64encode(_TRICKY.encode()).decode()
 
 
+class TestPrivateKeyLines:
+    KEY = fakes.private_key()
+
+    @pytest.mark.parametrize("secret", [KEY, KEY.replace("\n", "\\n")], ids=["pem", "one-line"])
+    def test_a_single_line_is_blocked(self, secret: str) -> None:
+        for line in self.KEY.splitlines()[1:-1]:
+            wg = LeakGuard()
+            wg.register(secret)
+            client, state = _make_client(wg)
+            if len(line) < 20:
+                continue
+            with pytest.raises(WireLeakError):
+                client.post("http://example.com/api", json={"code": f"x = {line}"})
+            assert not state["called"]
+
+    def test_markers_are_not_secrets(self) -> None:
+        wg = LeakGuard()
+        wg.register(self.KEY)
+        client, state = _make_client(wg)
+        lines = self.KEY.splitlines()
+        client.post("http://example.com/api", json={"code": [lines[0], "abc", lines[-1]]})
+        assert state["called"]
+
+
 class TestEncodingBypasses:
     @pytest.mark.parametrize(
         ("secret", "kwargs"),
