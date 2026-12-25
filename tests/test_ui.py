@@ -22,11 +22,12 @@ from typer.testing import CliRunner
 from ashline import t3
 from ashline.cli import app
 from ashline.ui import Session, UIServer, create_server
+from tests import fakes
 
-GH = "ghp_Zk9QmT7vLw2RtY8sDfG1hJ4aB3xC5nE6pU0o"
-STRIPE = "sk_live_" + "51HxQmT7vLw2RtY8sDfG1hJ4aB3xC"
-GH_NEW = "ghp_Rb4WcX8yNd1KeS6uMf3HgV9jPz7LqA2tI5vO"
-MODEL_KEY = "model-key-Zq8wJ2mN5vB7xC1kL4pR9t"
+GH = fakes.github(1)
+STRIPE = fakes.stripe()
+GH_NEW = fakes.github(2)
+MODEL_KEY = "model-key-" + fakes.text(21)
 UNDETECTED = "plain-words-nobody-flags"
 SECRETS = (GH, STRIPE, GH_NEW, MODEL_KEY, UNDETECTED)
 GITHUB_API = "https://api.github.com/user"

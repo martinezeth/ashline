@@ -12,8 +12,11 @@ from typer.testing import CliRunner
 
 from ashline.cli import app
 from ashline.receipt import generate_keypair, sign_receipt, verify_receipt
+from tests import fakes
 
 runner = CliRunner()
+
+GH = fakes.github()
 
 
 def test_help() -> None:
@@ -161,7 +164,7 @@ _HAS_GITLEAKS = shutil.which("gitleaks") is not None
 def test_scan_on_temp_repo(tmp_path: Path) -> None:
     repo = _make_git_repo(tmp_path)
     secret_file = repo / "config.py"
-    secret_file.write_text('API_KEY = "AKIAIOSFODNN7EXAMPLE"\n')
+    secret_file.write_text(f'API_KEY = "{fakes.aws_key_id()}"\n')
     subprocess.run(["git", "-C", str(repo), "add", "."], capture_output=True, check=True)
     subprocess.run(
         ["git", "-C", str(repo), "commit", "-m", "add config"],
@@ -169,8 +172,7 @@ def test_scan_on_temp_repo(tmp_path: Path) -> None:
         check=True,
     )
     result = runner.invoke(app, ["scan", str(repo)])
-    # gitleaks may or may not detect the example key depending on rules
-    assert result.exit_code in (0, 1)
+    assert result.exit_code == 1
 
 
 @pytest.mark.skipif(not _HAS_GITLEAKS, reason="gitleaks not installed")
@@ -179,7 +181,7 @@ def test_e2e_sweep_no_llm(tmp_path: Path) -> None:
 
     secret_file = repo / "app.py"
     secret_file.write_text(
-        'import os\n\nGITHUB_TOKEN = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef12"\n'
+        f'import os\n\nGITHUB_TOKEN = "{GH}"\n'
     )
     subprocess.run(["git", "-C", str(repo), "add", "."], capture_output=True, check=True)
     subprocess.run(
@@ -213,31 +215,27 @@ def test_e2e_sweep_no_llm(tmp_path: Path) -> None:
     assert sweep_result.exit_code == 0
 
     receipt_path = repo / ".ashline" / "receipt.json"
-    if receipt_path.exists():
-        receipt = json.loads(receipt_path.read_text())
-        assert receipt["wire_secrets_sent"] == 0
-        assert receipt["schema_version"] == "1.0"
-        assert receipt["event_type"] == "leak"
-        assert receipt["signature"]["alg"] == "ed25519"
-        assert len(receipt["findings"]) >= 1
+    receipt = json.loads(receipt_path.read_text())
+    assert receipt["wire_secrets_sent"] == 0
+    assert receipt["schema_version"] == "1.0"
+    assert receipt["event_type"] == "leak"
+    assert receipt["signature"]["alg"] == "ed25519"
+    assert len(receipt["findings"]) >= 1
 
-        from ashline.receipt import canonical_json, load_public_key
+    from ashline.receipt import canonical_json, load_public_key
 
-        pub_pem = (key_dir / "ashline.pub").read_bytes()
-        pub_key = load_public_key(pub_pem)
-        payload = canonical_json(receipt)
-        sig = bytes.fromhex(receipt["signature"]["sig"])
-        pub_key.verify(sig, payload)
+    pub_pem = (key_dir / "ashline.pub").read_bytes()
+    pub_key = load_public_key(pub_pem)
+    payload = canonical_json(receipt)
+    sig = bytes.fromhex(receipt["signature"]["sig"])
+    pub_key.verify(sig, payload)
 
-        for finding in receipt["findings"]:
-            assert finding["old_key_status"] in ("revoked", "unknown")
-            assert finding["vault"] == "local"
+    for finding in receipt["findings"]:
+        assert finding["old_key_status"] in ("revoked", "unknown")
+        assert finding["vault"] == "local"
 
-        md_path = repo / ".ashline" / "receipt.md"
-        assert md_path.exists()
-    else:
-        assert sweep_result.exit_code == 0
-        assert "No secrets found" in sweep_result.output
+    md_path = repo / ".ashline" / "receipt.md"
+    assert md_path.exists()
 
 
 def _mock_http_client_factory(responses: dict[str, int]) -> httpx.Client:
@@ -262,7 +260,7 @@ def test_e2e_sweep_old_key_revoked_receipt_passes(tmp_path: Path) -> None:
 
     secret_file = repo / "app.py"
     secret_file.write_text(
-        'import os\n\nGITHUB_TOKEN = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef12"\n'
+        f'import os\n\nGITHUB_TOKEN = "{GH}"\n'
     )
     subprocess.run(["git", "-C", str(repo), "add", "."], capture_output=True, check=True)
     subprocess.run(
@@ -313,7 +311,7 @@ def test_e2e_sweep_old_key_revoked_receipt_passes(tmp_path: Path) -> None:
     assert valid is True, f"Verify failed: {errors}"
 
     rewritten = (repo / "app.py").read_text()
-    assert "ghp_ABCDEF" not in rewritten
+    assert GH not in rewritten
     assert "os.environ" in rewritten
     compile(rewritten, "app.py", "exec")
 
@@ -331,7 +329,7 @@ def test_e2e_sweep_old_key_still_live_receipt_fails(tmp_path: Path) -> None:
 
     secret_file = repo / "app.py"
     secret_file.write_text(
-        'import os\n\nGITHUB_TOKEN = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef12"\n'
+        f'import os\n\nGITHUB_TOKEN = "{GH}"\n'
     )
     subprocess.run(["git", "-C", str(repo), "add", "."], capture_output=True, check=True)
     subprocess.run(
@@ -387,7 +385,7 @@ def test_e2e_sweep_no_verify_flag(tmp_path: Path) -> None:
 
     secret_file = repo / "app.py"
     secret_file.write_text(
-        'import os\n\nGITHUB_TOKEN = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef12"\n'
+        f'import os\n\nGITHUB_TOKEN = "{GH}"\n'
     )
     subprocess.run(["git", "-C", str(repo), "add", "."], capture_output=True, check=True)
     subprocess.run(
@@ -430,7 +428,7 @@ def test_e2e_sweep_vault_in_repo_root(tmp_path: Path) -> None:
 
     secret_file = repo / "app.py"
     secret_file.write_text(
-        'TOKEN = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef12"\n'
+        f'TOKEN = "{GH}"\n'
     )
     subprocess.run(["git", "-C", str(repo), "add", "."], capture_output=True, check=True)
     subprocess.run(
@@ -469,14 +467,13 @@ def test_e2e_sweep_vault_in_repo_root(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(not _HAS_GITLEAKS, reason="gitleaks not installed")
-def test_e2e_keypair_reuse(tmp_path: Path) -> None:
-    """Existing keypair is reused, not overwritten."""
+def test_e2e_keypair_reuse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The keypair made by the first sweep is reused by the second, not replaced."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
     repo = _make_git_repo(tmp_path)
 
     secret_file = repo / "app.py"
-    secret_file.write_text(
-        'TOKEN = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef12"\n'
-    )
+    secret_file.write_text(f'TOKEN = "{GH}"\n')
     subprocess.run(["git", "-C", str(repo), "add", "."], capture_output=True, check=True)
     subprocess.run(
         ["git", "-C", str(repo), "commit", "-m", "add secrets"],
@@ -484,30 +481,13 @@ def test_e2e_keypair_reuse(tmp_path: Path) -> None:
         check=True,
     )
 
-    config_dir = tmp_path / "config" / "ashline"
-    config_dir.mkdir(parents=True)
-    priv, pub = generate_keypair()
-    (config_dir / "ashline.pem").write_bytes(priv)
-    (config_dir / "ashline.pem").chmod(0o600)
-    (config_dir / "ashline.pub").write_bytes(pub)
+    config_dir = tmp_path / "home" / ".config" / "ashline"
+    args = ["sweep", str(repo), "--vault", "local", "--no-llm", "--no-verify"]
 
-    with patch("ashline.cli.Path.home", return_value=tmp_path / "config" / ".."):
-        pass
+    first = runner.invoke(app, args)
+    assert first.exit_code == 0 and "Generated keypair" in first.output
+    keys = [(config_dir / name).read_bytes() for name in ("ashline.pem", "ashline.pub")]
 
-    priv_before = (config_dir / "ashline.pem").read_bytes()
-
-    sweep_result = runner.invoke(
-        app,
-        [
-            "sweep",
-            str(repo),
-            "--vault",
-            "local",
-            "--no-llm",
-            "--no-verify",
-            "--private-key",
-            str(config_dir / "ashline.pem"),
-        ],
-    )
-    assert sweep_result.exit_code == 0
-    assert (config_dir / "ashline.pem").read_bytes() == priv_before
+    second = runner.invoke(app, args)
+    assert second.exit_code == 0 and "Using existing keypair" in second.output
+    assert [(config_dir / name).read_bytes() for name in ("ashline.pem", "ashline.pub")] == keys

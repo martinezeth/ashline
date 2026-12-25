@@ -14,6 +14,11 @@ from ashline.rewriter import (
     write_source,
 )
 from ashline.scanner import Finding, generate_fingerprint
+from tests import fakes
+
+TOKEN = fakes.github()
+OTHER = fakes.stripe()
+OPENAI = fakes.openai()
 
 
 def _make_finding(
@@ -36,21 +41,21 @@ def _make_finding(
 
 class TestRedactSnippet:
     def test_replaces_secret_with_handle(self) -> None:
-        finding = _make_finding("SEC-001", "github", "config.py", "ghp_abc123secret")
-        source = 'token = "ghp_abc123secret"'
+        finding = _make_finding("SEC-001", "github", "config.py", TOKEN)
+        source = f'token = "{TOKEN}"'
         result = redact_snippet(source, [finding])
         assert "SEC-001" in result
-        assert "ghp_abc123secret" not in result
+        assert TOKEN not in result
 
     def test_replaces_multiple_secrets(self) -> None:
-        f1 = _make_finding("SEC-001", "github", "config.py", "ghp_abc123secret")
-        f2 = _make_finding("SEC-002", "openai", "config.py", "sk-openai-xyz789")
-        source = 'gh = "ghp_abc123secret"\noai = "sk-openai-xyz789"'
+        f1 = _make_finding("SEC-001", "github", "config.py", TOKEN)
+        f2 = _make_finding("SEC-002", "openai", "config.py", OPENAI)
+        source = f'gh = "{TOKEN}"\noai = "{OPENAI}"'
         result = redact_snippet(source, [f1, f2])
         assert "SEC-001" in result
         assert "SEC-002" in result
-        assert "ghp_abc123secret" not in result
-        assert "sk-openai-xyz789" not in result
+        assert TOKEN not in result
+        assert OPENAI not in result
 
     def test_handles_overlapping_substrings(self) -> None:
         f1 = _make_finding("SEC-001", "a", "f.py", "secret_long_value")
@@ -65,8 +70,8 @@ class TestApplyDeterministicEdits:
 
     def test_ts_env_reference_exact(self, tmp_path: Path) -> None:
         ts_file = tmp_path / "config.ts"
-        ts_file.write_text('const key: string = "sk-secret-value-12345";\n')
-        finding = _make_finding("SEC-001", "openai", str(ts_file), "sk-secret-value-12345")
+        ts_file.write_text(f'const key: string = "{OPENAI}";\n')
+        finding = _make_finding("SEC-001", "openai", str(ts_file), OPENAI)
         result = apply_edits(str(ts_file), [finding], [])
         assert result == "const key: string = process.env.OPENAI_API_KEY;\n"
 
@@ -81,7 +86,7 @@ class TestApplyDeterministicEdits:
 class TestBuildRedactedPrompt:
     def test_contains_handles_not_secrets(self, tmp_path: Path) -> None:
         py_file = tmp_path / "app.py"
-        raw = "ghp_supersecrettoken"
+        raw = TOKEN
         py_file.write_text(f'token = "{raw}"\n')
         finding = _make_finding("SEC-001", "github", str(py_file), raw)
         prompt = build_redacted_prompt([finding])
@@ -90,7 +95,7 @@ class TestBuildRedactedPrompt:
 
     def test_includes_file_header(self, tmp_path: Path) -> None:
         py_file = tmp_path / "config.py"
-        raw = "sk-secret123"
+        raw = OPENAI
         py_file.write_text(f'key = "{raw}"\n')
         finding = _make_finding("SEC-001", "openai", str(py_file), raw)
         prompt = build_redacted_prompt([finding])
@@ -98,7 +103,7 @@ class TestBuildRedactedPrompt:
 
     def test_includes_handles_summary(self, tmp_path: Path) -> None:
         py_file = tmp_path / "config.py"
-        raw = "sk-secret123"
+        raw = OPENAI
         py_file.write_text(f'key = "{raw}"\n')
         finding = _make_finding("SEC-001", "openai", str(py_file), raw)
         prompt = build_redacted_prompt([finding])
@@ -110,14 +115,14 @@ class TestApplyEditsLLMPath:
     def test_good_llm_snippet_produces_import_os(self, tmp_path: Path) -> None:
         py_file = tmp_path / "app.py"
         py_file.write_text(
-            'GITHUB_TOKEN = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef12"\n'
-            'STRIPE_KEY = "sk_live_51H8xYzAbCdEfGhIjKlMnOpQr"\n'
+            f'GITHUB_TOKEN = "{TOKEN}"\n'
+            f'STRIPE_KEY = "{OTHER}"\n'
         )
         f1 = _make_finding(
-            "SEC-001", "github", str(py_file), "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef12"
+            "SEC-001", "github", str(py_file), TOKEN
         )
         f2 = _make_finding(
-            "SEC-002", "stripe", str(py_file), "sk_live_51H8xYzAbCdEfGhIjKlMnOpQr"
+            "SEC-002", "stripe", str(py_file), OTHER
         )
         edits = [
             PatchEdit("SEC-001", "GITHUB_TOKEN", 'os.environ["GITHUB_TOKEN"]'),
@@ -138,7 +143,7 @@ class TestApplyEditsLLMPath:
 
     def test_llm_snippet_containing_raw_secret_falls_back(self, tmp_path: Path) -> None:
         py_file = tmp_path / "app.py"
-        raw = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef12"
+        raw = TOKEN
         py_file.write_text(f'TOKEN = "{raw}"\n')
         finding = _make_finding("SEC-001", "github", str(py_file), raw)
         edit = PatchEdit("SEC-001", "GITHUB_TOKEN", f'"{raw}"')
@@ -152,7 +157,7 @@ class TestApplyEditsLLMPath:
 
     def test_llm_snippet_missing_env_var_falls_back(self, tmp_path: Path) -> None:
         py_file = tmp_path / "app.py"
-        raw = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef12"
+        raw = TOKEN
         py_file.write_text(f'TOKEN = "{raw}"\n')
         finding = _make_finding("SEC-001", "github", str(py_file), raw)
         edit = PatchEdit("SEC-001", "GH_TOKEN", 'os.environ["GH_TOKEN"]')
@@ -166,7 +171,7 @@ class TestApplyEditsLLMPath:
 
     def test_llm_snippet_bad_syntax_falls_back(self, tmp_path: Path) -> None:
         py_file = tmp_path / "app.py"
-        raw = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef12"
+        raw = TOKEN
         py_file.write_text(f'TOKEN = "{raw}"\n')
         finding = _make_finding("SEC-001", "github", str(py_file), raw)
         edit = PatchEdit("SEC-001", "GITHUB_TOKEN", 'os.environ["GITHUB_TOKEN"')
@@ -180,7 +185,7 @@ class TestApplyEditsLLMPath:
 
     def test_llm_omitted_handle_uses_default_env_var(self, tmp_path: Path) -> None:
         py_file = tmp_path / "app.py"
-        raw = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef12"
+        raw = TOKEN
         py_file.write_text(f'TOKEN = "{raw}"\n')
         finding = _make_finding("SEC-001", "github", str(py_file), raw)
         result = apply_edits(str(py_file), [finding], [])
@@ -192,14 +197,14 @@ class TestApplyEditsLLMPath:
     def test_llm_path_multiple_secrets_compiles(self, tmp_path: Path) -> None:
         py_file = tmp_path / "app.py"
         py_file.write_text(
-            'GITHUB_TOKEN = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef12"\n'
-            'STRIPE_KEY = "sk_live_51H8xYzAbCdEfGhIjKlMnOpQr"\n'
+            f'GITHUB_TOKEN = "{TOKEN}"\n'
+            f'STRIPE_KEY = "{OTHER}"\n'
         )
         f1 = _make_finding(
-            "SEC-001", "github", str(py_file), "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef12"
+            "SEC-001", "github", str(py_file), TOKEN
         )
         f2 = _make_finding(
-            "SEC-002", "stripe", str(py_file), "sk_live_51H8xYzAbCdEfGhIjKlMnOpQr"
+            "SEC-002", "stripe", str(py_file), OTHER
         )
         edits = [
             PatchEdit("SEC-001", "GITHUB_TOKEN", 'os.environ["GITHUB_TOKEN"]'),
@@ -210,17 +215,17 @@ class TestApplyEditsLLMPath:
             env_var_map={"SEC-001": "GITHUB_TOKEN", "SEC-002": "STRIPE_API_KEY"},
         )
         assert "import os" in result
-        assert "ghp_ABCDEF" not in result
-        assert "sk_live_" not in result
+        assert TOKEN not in result
+        assert OTHER not in result
         ast.parse(result)
 
 
 class TestDotenvFiles:
     def test_env_example_deterministic(self, tmp_path: Path) -> None:
         env_file = tmp_path / ".env.example"
-        env_file.write_text("GITHUB_TOKEN=ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef12\n")
+        env_file.write_text(f"GITHUB_TOKEN={TOKEN}\n")
         finding = _make_finding(
-            "SEC-001", "github", str(env_file), "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef12"
+            "SEC-001", "github", str(env_file), TOKEN
         )
         result = apply_edits(
             str(env_file), [finding], [], env_var_map={"SEC-001": "GITHUB_TOKEN"}
@@ -230,9 +235,9 @@ class TestDotenvFiles:
 
     def test_env_example_quoted_deterministic(self, tmp_path: Path) -> None:
         env_file = tmp_path / ".env.example"
-        env_file.write_text('GITHUB_TOKEN="ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef12"\n')
+        env_file.write_text(f'GITHUB_TOKEN="{TOKEN}"\n')
         finding = _make_finding(
-            "SEC-001", "github", str(env_file), "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef12"
+            "SEC-001", "github", str(env_file), TOKEN
         )
         result = apply_edits(
             str(env_file), [finding], [], env_var_map={"SEC-001": "GITHUB_TOKEN"}
@@ -242,17 +247,17 @@ class TestDotenvFiles:
 
     def test_env_local_deterministic(self, tmp_path: Path) -> None:
         env_file = tmp_path / ".env.local"
-        env_file.write_text("API_KEY=sk-secret-value-12345\n")
-        finding = _make_finding("SEC-001", "openai", str(env_file), "sk-secret-value-12345")
+        env_file.write_text(f"API_KEY={OPENAI}\n")
+        finding = _make_finding("SEC-001", "openai", str(env_file), OPENAI)
         result = apply_edits(str(env_file), [finding], [])
         assert result == "API_KEY=${OPENAI_API_KEY}\n"
         assert "os.environ" not in result
 
     def test_env_production_deterministic(self, tmp_path: Path) -> None:
         env_file = tmp_path / ".env.production"
-        env_file.write_text("STRIPE=sk_live_51H8xYzAbCdEfGhIjKlMnOpQr\n")
+        env_file.write_text(f"STRIPE={OTHER}\n")
         finding = _make_finding(
-            "SEC-001", "stripe", str(env_file), "sk_live_51H8xYzAbCdEfGhIjKlMnOpQr"
+            "SEC-001", "stripe", str(env_file), OTHER
         )
         result = apply_edits(str(env_file), [finding], [])
         assert result == "STRIPE=${STRIPE_API_KEY}\n"
@@ -260,9 +265,9 @@ class TestDotenvFiles:
 
     def test_bare_dotenv_file(self, tmp_path: Path) -> None:
         env_file = tmp_path / ".env"
-        env_file.write_text("TOKEN=ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef12\n")
+        env_file.write_text(f"TOKEN={TOKEN}\n")
         finding = _make_finding(
-            "SEC-001", "github", str(env_file), "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef12"
+            "SEC-001", "github", str(env_file), TOKEN
         )
         result = apply_edits(
             str(env_file), [finding], [], env_var_map={"SEC-001": "GITHUB_TOKEN"}
@@ -272,9 +277,9 @@ class TestDotenvFiles:
 
     def test_env_example_llm_path(self, tmp_path: Path) -> None:
         env_file = tmp_path / ".env.example"
-        env_file.write_text("GITHUB_TOKEN=ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef12\n")
+        env_file.write_text(f"GITHUB_TOKEN={TOKEN}\n")
         finding = _make_finding(
-            "SEC-001", "github", str(env_file), "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef12"
+            "SEC-001", "github", str(env_file), TOKEN
         )
         edit = PatchEdit("SEC-001", "GITHUB_TOKEN", 'os.environ["GITHUB_TOKEN"]')
         result = apply_edits(
@@ -283,10 +288,6 @@ class TestDotenvFiles:
         )
         assert result == "GITHUB_TOKEN=${GITHUB_TOKEN}\n"
         assert "os.environ" not in result
-
-
-TOKEN = "ghp_Zk9QmT7vLw2RtY8sDfG1hJ4aB3xC5nE6pU0o"
-OTHER = "sk_live_Vb6nM2kJ8hG4fD0sAqWeRtYu"
 
 
 def _rewrite(tmp_path: Path, name: str, content: str, edits: list[PatchEdit] | None = None) -> str:

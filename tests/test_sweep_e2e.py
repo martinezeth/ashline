@@ -18,13 +18,14 @@ from ashline.receipt import (
     create_receipt,
     generate_keypair,
 )
+from tests import fakes
 
 runner = CliRunner()
 
-GH = "ghp_Zk9QmT7vLw2RtY8sDfG1hJ4aB3xC5nE6pU0o"
-GH2 = "ghp_Rb4WcX8yNd1KeS6uMf3HgV9jPz7LqA2tI5vO"
-AKID = "AKIAQ3EGRZ7WT5XKN2VB"
-AWS_SECRET = "Zq8wJ2mN5vB7xC1kL4pR9tY3uH6gF0dSaEiOoWnM"
+GH = fakes.github(1)
+GH2 = fakes.github(2)
+AKID = fakes.aws_key_id()
+AWS_SECRET = fakes.aws_secret()
 GITHUB_API = "https://api.github.com/user"
 
 needs_gitleaks = pytest.mark.skipif(

@@ -14,8 +14,9 @@ import pytest
 from ashline import t3
 from ashline.scanner import Finding
 from ashline.wire import LeakGuard
+from tests import fakes
 
-SECRET = "ghp_Zk9QmT7vLw2RtY8sDfG1hJ4aB3xC5nE6pU0o"
+SECRET = fakes.github()
 PROMPT = "Fix SEC-001"
 
 

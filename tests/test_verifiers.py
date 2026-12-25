@@ -6,6 +6,7 @@ import httpx
 import pytest
 
 from ashline.verifiers.base import VerifyResult, get_verifier
+from tests import fakes
 
 
 def _mock_client(responses: list[httpx.Response]) -> httpx.Client:
@@ -24,7 +25,7 @@ def _mock_client(responses: list[httpx.Response]) -> httpx.Client:
 # AWS IAM (SigV4)
 # ---------------------------------------------------------------------------
 
-AWS_KEY = "AKIAIOSFODNN7EXAMPLE:wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+AWS_KEY = f"{fakes.aws_key_id()}:{fakes.aws_secret()}"
 
 # provider -> (old key, new key, reply for a dead key, its HTTP status)
 _CASES = {
@@ -158,16 +159,16 @@ def test_revoked_old_no_new_key_verified() -> None:
 @pytest.mark.parametrize(
     ("provider", "key"),
     [
-        ("openai", "sk-or-v1-0123456789abcdef"),
-        ("openai", "sk-0123456789abcdef"),
+        ("openai", "sk-or-v1-" + fakes.text(16)),
+        ("openai", "sk-" + fakes.text(16)),
         ("openai", "sk-admin-abcT3BlbkFJdef"),
         ("anthropic", "sk-ant-admin01-abc"),
         ("anthropic", "sk-ant-oat01-abc"),
         ("stripe", "pk_live_abc"),
         ("slack", "https://hooks.slack.com/services/T0/B0/xyz"),
         ("slack", "xapp-1-abc"),
-        ("aws", "ASIAIOSFODNN7EXAMPLE:secret"),
-        ("aws", "AKIAIOSFODNN7EXAMPLE"),
+        ("aws", fakes.aws_key_id().replace("AKIA", "ASIA") + ":secret"),
+        ("aws", fakes.aws_key_id()),
     ],
 )
 def test_unjudgeable_credentials_are_unknown(provider: str, key: str) -> None:

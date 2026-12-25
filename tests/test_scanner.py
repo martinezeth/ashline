@@ -16,9 +16,10 @@ from ashline.scanner import (
     run_gitleaks,
     sanitize_env_var,
 )
+from tests import fakes
 
-RAW_SECRET = "AKIAIOSFODNN7EXAMPLE"
-RAW_SECRET_2 = "sk-1234567890abcdef"
+RAW_SECRET = fakes.aws_key_id()
+RAW_SECRET_2 = fakes.openai()
 
 SAMPLE_GITLEAKS_JSON = json.dumps([
     {
@@ -176,37 +177,37 @@ class TestParseGitleaksJson:
 class TestProviderFromPrefix:
     def test_github_ghp(self) -> None:
         entries = [{"RuleID": "generic-api-key", "File": "a.py", "StartLine": 1,
-                     "Secret": "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef12"}]
+                     "Secret": fakes.github()}]
         findings = parse_gitleaks_json(entries, salt=SALT)
         assert findings[0].provider == "github"
 
     def test_stripe_sk_live(self) -> None:
         entries = [{"RuleID": "generic-api-key", "File": "a.py", "StartLine": 1,
-                     "Secret": "sk_live_51H8xYzAbCdEfGhIjKlMnOpQr"}]
+                     "Secret": fakes.stripe()}]
         findings = parse_gitleaks_json(entries, salt=SALT)
         assert findings[0].provider == "stripe"
 
     def test_anthropic_sk_ant(self) -> None:
         entries = [{"RuleID": "generic-api-key", "File": "a.py", "StartLine": 1,
-                     "Secret": "sk-ant-api03-abcdef1234567890"}]
+                     "Secret": fakes.anthropic()}]
         findings = parse_gitleaks_json(entries, salt=SALT)
         assert findings[0].provider == "anthropic"
 
     def test_openai_sk(self) -> None:
         entries = [{"RuleID": "generic-api-key", "File": "a.py", "StartLine": 1,
-                     "Secret": "sk-proj-abc123def456"}]
+                     "Secret": fakes.openai()}]
         findings = parse_gitleaks_json(entries, salt=SALT)
         assert findings[0].provider == "openai"
 
     def test_slack_xoxb(self) -> None:
         entries = [{"RuleID": "generic-api-key", "File": "a.py", "StartLine": 1,
-                     "Secret": "xoxb-123-456-abcdef"}]
+                     "Secret": fakes.slack()}]
         findings = parse_gitleaks_json(entries, salt=SALT)
         assert findings[0].provider == "slack"
 
     def test_aws_akia(self) -> None:
         entries = [{"RuleID": "generic-api-key", "File": "a.py", "StartLine": 1,
-                     "Secret": "AKIAIOSFODNN7EXAMPLE"}]
+                     "Secret": fakes.aws_key_id()}]
         findings = parse_gitleaks_json(entries, salt=SALT)
         assert findings[0].provider == "aws"
 
@@ -288,7 +289,7 @@ class TestGitleaksIntegration:
 
         secret_file = repo / "credentials.py"
         secret_file.write_text(
-            'aws_secret_access_key = "wJalrXUtnFEMIKK7MDENGbPxRfiCYzpTCg3lkqUN"\n'
+            f'aws_secret_access_key = "{fakes.aws_secret()}"\n'
         )
 
         subprocess.run(
@@ -304,11 +305,11 @@ class TestGitleaksIntegration:
         assert len(findings) >= 1
         found = False
         for f in findings:
-            if "wJalrXUtnFEMIKK7MDENGbPxRfiCYzpTCg3lkqUN" in f._raw_value:
+            if fakes.aws_secret() in f._raw_value:
                 found = True
                 assert f.handle.startswith("SEC-")
                 assert f.fingerprint.startswith("hmac-sha256:")
-                assert "wJalrXUtnFEMIKK7MDENGbPxRfiCYzpTCg3lkqUN" not in repr(f)
+                assert fakes.aws_secret() not in repr(f)
         assert found
 
     def test_scan_clean_repo(self, tmp_path: pytest.TempPathFactory) -> None:
@@ -349,7 +350,7 @@ class TestGitleaksIntegration:
 
 
 class TestAwsAttribution:
-    SECRET = "Zq8wJ2mN5vB7xC1kL4pR9tY3uH6gF0dSaEiOoWnM"
+    SECRET = fakes.aws_secret()
 
     def _entry(self, line: int, secret: str, match: str, rule: str = "generic-api-key") -> dict:
         return {
@@ -362,7 +363,7 @@ class TestAwsAttribution:
 
     def test_unlabelled_secret_near_key_id(self) -> None:
         entries = [
-            self._entry(1, "AKIAIOSFODNN7EXAMPLE", "", "aws-access-token"),
+            self._entry(1, fakes.aws_key_id(), "", "aws-access-token"),
             self._entry(2, self.SECRET, f'secret = "{self.SECRET}"'),
             self._entry(3, "a1" * 20, 'commit_secret = "..."'),
             self._entry(90, self.SECRET, f'secret = "{self.SECRET}"'),
@@ -372,7 +373,7 @@ class TestAwsAttribution:
 
     def test_key_id_and_secret_get_their_own_env_vars(self) -> None:
         entries = [
-            self._entry(1, "AKIAIOSFODNN7EXAMPLE", "", "aws-access-token"),
+            self._entry(1, fakes.aws_key_id(), "", "aws-access-token"),
             self._entry(2, self.SECRET, "aws"),
         ]
         names = [env_var_for(f) for f in parse_gitleaks_json(entries)]

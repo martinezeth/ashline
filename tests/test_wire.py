@@ -7,8 +7,9 @@ import httpx
 import pytest
 
 from ashline.wire import LeakGuard, WireLeakError
+from tests import fakes
 
-SECRET = "sk-proj-abc123XYZ_testkey!@#"
+SECRET = fakes.openai() + "_!@#"
 
 
 def _make_client(leak_guard: LeakGuard) -> tuple[httpx.Client, dict[str, bool]]:
@@ -186,8 +187,8 @@ class TestCleanPayloadsPassThrough:
 
 class TestMultipleSecrets:
     def test_each_blocked_independently(self) -> None:
-        secret_a = "ghp_AAAAbbbbCCCCdddd1111"
-        secret_b = "sk-ant-9999ZZZZxxxxYYYY"
+        secret_a = fakes.github()
+        secret_b = fakes.anthropic()
         wg = LeakGuard()
         wg.register(secret_a)
         wg.register(secret_b)
@@ -218,8 +219,8 @@ def _hex_escape(s: str) -> str:
     return "".join(f"\\u{ord(c):04x}" for c in s)
 
 
-_TRICKY = 'ghp_aB3"x\\Zk9+/QmT7vLw2RtY8sDfG1hJ4'
-_PEM = "-----BEGIN PRIVATE KEY-----\nMIIabc123\nxyz789==\n-----END PRIVATE KEY-----"
+_TRICKY = 'ghp_aB3"x\\Zk9+/' + fakes.text(20)
+_PEM = fakes.private_key()
 _QUOTED = urllib.parse.quote(_TRICKY, safe="")
 _B64 = base64.b64encode(_TRICKY.encode()).decode()
 
