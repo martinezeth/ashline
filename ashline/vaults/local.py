@@ -117,7 +117,8 @@ class LocalVault:
         )
         return result.returncode == 1
 
-    def _ensure_gitignore(self) -> None:
+    def ensure_gitignore(self) -> None:
+        """Add an ignore rule for the vault file, unless a working one is there."""
         name = self._env_path.name
         gitignore = self._env_path.parent / ".gitignore"
         entries: list[str] = []
@@ -133,7 +134,7 @@ class LocalVault:
 
     def put(self, key: str, value: str) -> None:
         self.check_writable()
-        self._ensure_gitignore()
+        self.ensure_gitignore()
         new_line = f"{key}={_format_value(value)}"
         lines = self._lines()
         for i, line in enumerate(lines):

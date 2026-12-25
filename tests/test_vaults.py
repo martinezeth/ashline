@@ -187,23 +187,21 @@ class TestAWSVault:
             Name="MY_KEY", SecretString="secret_val"
         )
 
-    def test_put_updates_on_exists(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @staticmethod
+    def _error(code: str) -> Exception:
+        """Like botocore's ClientError, which carries the code in a response dict."""
+        error = Exception(f"An error occurred ({code})")
+        error.response = {"Error": {"Code": code}}  # type: ignore[attr-defined]
+        return error
+
+    def test_put_never_replaces_a_secret(self, monkeypatch: pytest.MonkeyPatch) -> None:
         mock_client = self._mock_boto3(monkeypatch)
-
-        class FakeExc(Exception):
-            pass
-
-        mock_client.exceptions.ResourceExistsException = FakeExc
-        mock_client.create_secret.side_effect = FakeExc("already exists")
-
+        mock_client.create_secret.side_effect = self._error("ResourceExistsException")
         from ashline.vaults.aws import AWSVault
 
-        vault = AWSVault()
-        vault._client = mock_client
-        vault.put("MY_KEY", "new_val")
-        mock_client.put_secret_value.assert_called_once_with(
-            SecretId="MY_KEY", SecretString="new_val"
-        )
+        with pytest.raises(RuntimeError, match="ResourceExistsException"):
+            AWSVault().put("MY_KEY", "new_val")
+        mock_client.put_secret_value.assert_not_called()
 
     def test_exists_true(self, monkeypatch: pytest.MonkeyPatch) -> None:
         mock_client = self._mock_boto3(monkeypatch)
@@ -214,14 +212,24 @@ class TestAWSVault:
         assert vault.exists("KEY") is True
         mock_client.describe_secret.assert_called_once_with(SecretId="KEY")
 
-    def test_exists_false(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_only_not_found_means_absent(self, monkeypatch: pytest.MonkeyPatch) -> None:
         mock_client = self._mock_boto3(monkeypatch)
-        mock_client.describe_secret.side_effect = Exception("not found")
         from ashline.vaults.aws import AWSVault
 
         vault = AWSVault()
-        vault._client = mock_client
+        missing = self._error("ResourceNotFoundException")
+        mock_client.describe_secret.side_effect = missing
+        mock_client.get_secret_value.side_effect = missing
         assert vault.exists("MISSING") is False
+        assert vault.get("MISSING") is None
+
+        for error in (self._error("AccessDeniedException"), ConnectionError("no route")):
+            mock_client.describe_secret.side_effect = error
+            mock_client.get_secret_value.side_effect = error
+            with pytest.raises(RuntimeError, match="AWS Secrets Manager error for key 'K'"):
+                vault.exists("K")
+            with pytest.raises(RuntimeError, match="AWS Secrets Manager error for key 'K'"):
+                vault.get("K")
 
     def test_import_error(self, monkeypatch: pytest.MonkeyPatch) -> None:
         import builtins

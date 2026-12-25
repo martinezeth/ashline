@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from ashline.llm import LLMClient, LLMError, PatchEdit
+from ashline.names import EntryNames
 from ashline.receipt import (
     create_receipt,
     generate_keypair,
@@ -160,30 +161,54 @@ def load_signing_key(
     return pem
 
 
+def entry_names(root: Path, vault: str) -> EntryNames:
+    return EntryNames(config_dir() / "vault-names.json", root, vault)
+
+
+def vault_value(raw: str) -> str:
+    """The value a program needs, which the vault holds.
+
+    A private key typed on one line with \\n in it only loads with real line breaks.
+    """
+    if "-----BEGIN" in raw and "\\n" in raw:
+        return raw.replace("\\r\\n", "\n").replace("\\n", "\n")
+    return raw
+
+
 def assign_env_vars(
     findings: list[Finding],
     suggestions: dict[str, str],
     in_tree: set[str],
     vault: VaultAdapter,
-) -> dict[str, str]:
+    names: EntryNames,
+) -> dict[str, str | None]:
     """Give each distinct secret its own env var name, keyed by finding handle.
 
     A name whose vault entry holds a different value is skipped for secrets still in
-    the working tree, so storing them never overwrites an existing entry.
+    the working tree, so storing them never overwrites an existing entry. Any other secret
+    has a name only if it is known to be stored under it: the entry with the usual name could
+    be an unrelated key.
     """
-    by_secret: dict[str, str] = {}
+    by_secret: dict[str, str | None] = {}
     used: set[str] = set()
     for f in sorted(findings, key=lambda f: f.handle not in in_tree):
         raw = f._raw_value
         if raw in by_secret:
             continue
-        stored_as = vault.find_key(raw) if isinstance(vault, LocalVault) else None
+        value = vault_value(raw)
+        stored_as = vault.find_key(value) if isinstance(vault, LocalVault) else None
+        stored_as = stored_as or names.get(value)
+        if f.handle not in in_tree:
+            by_secret[raw] = stored_as
+            continue
         base = sanitize_env_var(suggestions.get(f.handle) or env_var_for(f))
         if base in _RESERVED_ENV_VARS:
             base = env_var_for(f)
         var, suffix = stored_as or base, 2
-        while var in used or (
-            f.handle in in_tree and vault.exists(var) and vault.get(var) != raw
+        while (
+            var in used
+            or (vault.exists(var) and vault.get(var) != value)
+            or (var != stored_as and names.used_by_another(var, value))
         ):
             var = f"{base}_{suffix}"
             suffix += 1
@@ -192,13 +217,28 @@ def assign_env_vars(
     return {f.handle: by_secret[f._raw_value] for f in findings}
 
 
-def store_in_vault(vault: VaultAdapter, env_var: str, value: str) -> None:
-    """Store value and read it back, so code is never rewritten to point at a bad entry."""
-    if vault.exists(env_var):
-        return
-    vault.put(env_var, value)
-    if (vault.get(env_var) or "").strip() != value.strip():
-        raise SweepError(f"{vault.name} vault did not return the value stored for {env_var}")
+def store_in_vault(vault: VaultAdapter, entries: dict[str, str]) -> None:
+    """Store each value and read it back, so code never points at a bad entry.
+
+    Every existing entry is compared first, so a conflict is found before anything is written.
+    """
+
+    def holds(env_var: str, value: str) -> bool:
+        return (vault.get(env_var) or "").strip() == value.strip()
+
+    missing = {}
+    for env_var, value in entries.items():
+        if not vault.exists(env_var):
+            missing[env_var] = value
+        elif not holds(env_var, value):
+            raise SweepError(
+                f"{env_var} in the {vault.name} vault now holds another value. Sweep again to "
+                "store the old key under a new name"
+            )
+    for env_var, value in missing.items():
+        vault.put(env_var, value)
+        if not holds(env_var, value):
+            raise SweepError(f"{vault.name} vault did not return the value stored for {env_var}")
 
 
 def find_aws_pair(findings: list[Finding], target: Finding) -> tuple[Finding, Finding] | None:
@@ -334,8 +374,10 @@ class Sweep:
         self.guard = LeakGuard()
         for f in self.findings:
             self.guard.register(f._raw_value)
+        self.names = entry_names(scan.root, vault.name)
         self.edits: list[PatchEdit] = []
-        self.env_vars: dict[str, str] = {}
+        # None for a value that is neither in the code nor known to be in the vault.
+        self.env_vars: dict[str, str | None] = {}
 
     @property
     def vault_file_is_committed(self) -> bool:
@@ -352,7 +394,7 @@ class Sweep:
         Writes nothing, so callers can refuse before a model is asked or a file is changed.
         """
         if isinstance(self.vault, LocalVault) and any(
-            self.vault.find_key(f._raw_value) is None for f in self.rewritable
+            self.vault.find_key(vault_value(f._raw_value)) is None for f in self.rewritable
         ):
             self.vault.check_writable()
 
@@ -364,21 +406,36 @@ class Sweep:
 
     def assign(self) -> None:
         self.env_vars = assign_env_vars(
-            self.findings, {e.handle: e.env_var for e in self.edits}, self.in_tree, self.vault
+            self.findings,
+            {e.handle: e.env_var for e in self.edits},
+            self.in_tree,
+            self.vault,
+            self.names,
         )
 
+    def _entries(self, findings: list[Finding]) -> dict[str, str]:
+        """Vault entries for findings: variable name to value."""
+        return {
+            name: vault_value(f._raw_value) for f in findings if (name := self.env_vars[f.handle])
+        }
+
     def store(self) -> None:
-        for f in self.rewritable:
-            store_in_vault(self.vault, self.env_vars[f.handle], f._raw_value)
+        store_in_vault(self.vault, self._entries(self.rewritable))
+        in_use = [f for f in self.findings if f.handle in self.in_tree]
+        if isinstance(self.vault, LocalVault) and (self.rewritable or self.vault.env_path.exists()):
+            # Also if nothing was written: the replacement key goes into the same file.
+            self.vault.ensure_gitignore()
+        self.names.remember({value: name for name, value in self._entries(in_use).items()})
 
     def rewrites(self, warn: Callable[[str], None] | None = None) -> dict[str, str]:
         """New content for each file that needs rewriting."""
+        env_vars = {handle: name for handle, name in self.env_vars.items() if name}
         return {
             path: apply_edits(
                 path,
                 [f for f in self.rewritable if f.file_path == path],
                 self.edits,
-                self.env_vars,
+                env_vars,
                 warn,
             )
             for path in sorted({f.file_path for f in self.rewritable})
@@ -406,6 +463,10 @@ class Sweep:
         }
         return remaining
 
+    def _vault_entry(self, finding: Finding) -> str | None:
+        name = self.env_vars[finding.handle]
+        return self.vault.get(name) if name else None
+
     def check(
         self,
         http_client: httpx.Client,
@@ -424,20 +485,20 @@ class Sweep:
             if verifier_cls is None:
                 continue
             old_key: str | None = f._raw_value
-            new_key = self.vault.get(self.env_vars[f.handle])
+            new_key = self._vault_entry(f)
             if f.provider == "aws":
                 # AWS can only be checked with the access key ID and secret together.
                 old_key = new_key = None
                 pair = find_aws_pair(self.findings, f)
                 if pair:
                     old_key = ":".join(p._raw_value for p in pair)
-                    new_parts = [self.vault.get(self.env_vars[p.handle]) for p in pair]
+                    new_parts = [self._vault_entry(p) for p in pair]
                     if all(new_parts):
                         new_key = ":".join(p for p in new_parts if p)
             if old_key is None:
                 on_result(f, None)
                 continue
-            if new_key == old_key:
+            if new_key == vault_value(old_key):
                 new_key = None
             on_key(f, old_key, new_key)
             result = verifier_cls.verify(old_key, new_key=new_key, http_client=http_client)

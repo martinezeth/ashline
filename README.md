@@ -62,7 +62,7 @@ JSON output holds handles, fingerprints, locations and statuses, never a detecte
 | Command | 0 | 1 | 2 |
 |---------|---|---|---|
 | `scan` | No secrets found | Secrets found | Could not run: invalid path or gitleaks failure |
-| `sweep` | No old key is known to be live | An old key is still live | Could not run: invalid path, vault, or signing key |
+| `sweep` | No old key is known to be live | An old key is still live | Could not run: invalid path, vault, or signing key. Or the vault failed during the check |
 | `verify` | Signature valid and every old key revoked | Anything else, including a missing receipt | Invalid command-line options |
 
 `sweep` exits 0 when a key's status is unknown, for example with `--no-verify`, and lists those keys as not proven revoked. Use `ashline verify` when you need proof.
@@ -82,9 +82,9 @@ flowchart LR
 
 - **Scan.** gitleaks reads all of the repository's commits, with the `.gitleaks.toml` in its root if there is one, even when you pass a subfolder. Uncommitted changes are not scanned, except staged ones with `scan --staged`.
 - **Locate.** Each value is then looked for in every tracked file as it is now, so renamed and copied files are rewritten too. Links, binary files and files over 5 MB are skipped. A copy in base64, URL or hex form is reported for you to replace by hand.
-- **Store.** Each old value goes into the vault and is read back before any code changes. Existing entries are never overwritten: a numbered name such as `GITHUB_TOKEN_2` is used instead.
+- **Store.** Each old value goes into the vault and is read back before any code changes. Existing entries are never overwritten: a numbered name such as `GITHUB_TOKEN_2` is used instead. Ashline remembers which entry it used in `~/.config/ashline/vault-names.json`, which holds keyed hashes of the values, not the values.
 - **Rewrite.** Each hardcoded value becomes an environment variable lookup in the file's language. A model's suggestion is used only if it is a plain lookup. JSON, TOML, Kubernetes Secrets and unrecognised files get a `${VAR}` placeholder and a warning, because most loaders do not expand it.
-- **Rotate.** Ashline prints the provider's console link and waits. Skip the pause with `--yes`. Put the new key in the vault to have it checked too.
+- **Rotate.** Ashline prints the provider's console link and waits. Skip the pause with `--yes`. Put the new key in the same vault entry to have it checked too. For a value that is only in git history and that Ashline never stored, there is no entry to check, and the receipt has `null` as its `env_var`.
 - **Check and sign.** Results go into `.ashline/receipt.json` and `.ashline/receipt.md`.
 
 ### Git history
@@ -204,7 +204,7 @@ If the model fails, Ashline falls back to its built-in rewrite.
 |-------|------|-------|
 | `.env` file | `--vault local` | In the repository root. New files are readable only by you |
 | 1Password (beta) | `--vault 1password` | Uses the `op` CLI and a vault named `ashline`. Values go in on stdin |
-| AWS Secrets Manager (beta) | `--vault aws` | Uses your AWS credentials. Needs `boto3`, see [Install](#install) |
+| AWS Secrets Manager (beta) | `--vault aws` | Uses your AWS credentials, which must be allowed to describe, read and create secrets. Needs `boto3`, see [Install](#install) |
 
 ## Signed receipts
 

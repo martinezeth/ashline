@@ -11,10 +11,11 @@ from pathlib import Path
 import httpx
 import pytest
 import respx
+from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from typer.testing import CliRunner, Result
 
 from ashline.cli import app
-from ashline.engine import Scan, get_repo_name
+from ashline.engine import Scan, Sweep, SweepError, get_repo_name
 from ashline.receipt import create_receipt, generate_keypair
 from ashline.scanner import run_gitleaks
 from ashline.vaults.local import LocalVault
@@ -24,6 +25,7 @@ runner = CliRunner()
 
 GH = fakes.github(1)
 GH2 = fakes.github(2)
+STRIPE = fakes.stripe()
 AKID = fakes.aws_key_id()
 AWS_SECRET = fakes.aws_secret()
 GITHUB_API = "https://api.github.com/user"
@@ -483,6 +485,110 @@ class TestSweep:
         assert _sweep(repo, "--no-llm", "--no-verify").exit_code == 0
         assert (config / "ashline.pem").read_bytes() == priv
         assert (config / "ashline.pub").read_bytes() == pub
+
+
+@needs_gitleaks
+class TestVaultEntries:
+    @pytest.fixture
+    def leaky(self, repo: Path) -> Path:
+        (repo / "a.py").write_text(f'k = "{GH}"\n')
+        _commit(repo)
+        return repo
+
+    @staticmethod
+    def _check(repo: Path, live: str) -> tuple[Result, list[str]]:
+        """Sweep again with a check. Returns the keys GitHub was asked about."""
+        asked: list[str] = []
+
+        def github(request: httpx.Request) -> httpx.Response:
+            asked.append(request.headers["authorization"].removeprefix("token "))
+            return httpx.Response(200 if asked[-1] == live else 401)
+
+        with respx.mock:
+            respx.get(GITHUB_API).mock(side_effect=github)
+            return _sweep(repo, "--no-llm"), asked
+
+    def test_numbered_entry_is_checked_after_a_rescan(self, leaky: Path) -> None:
+        unrelated = fakes.github(7)
+        (leaky / ".env").write_text(f"GITHUB_TOKEN={unrelated}\n")
+        assert _sweep(leaky, "--no-verify").exit_code == 0
+        _commit(leaky)
+        env = (leaky / ".env").read_text()
+        assert f"GITHUB_TOKEN_2={GH}\n" in env
+        (leaky / ".env").write_text(env.replace(GH, GH2))
+        result, asked = self._check(leaky, live=GH2)
+        assert result.exit_code == 0, result.output
+        assert set(asked) == {GH, GH2}
+        finding = _receipt(leaky)["findings"][0]
+        assert finding["env_var"] == "GITHUB_TOKEN_2" and finding["new_key_status"] == "live"
+
+    def test_no_entry_is_read_for_a_value_that_was_never_stored(self, leaky: Path) -> None:
+        (leaky / "a.py").write_text("k = 1\n")
+        (leaky / ".env").write_text(f"GITHUB_TOKEN={GH2}\n")
+        (leaky / ".gitignore").write_text(".env\n")
+        _commit(leaky)
+        result, asked = self._check(leaky, live=GH2)
+        assert result.exit_code == 0, result.output
+        assert asked == [GH]
+        finding = _receipt(leaky)["findings"][0]
+        assert finding["env_var"] is None and finding["new_key_status"] == "unknown"
+        assert "None" not in (leaky / ".ashline" / "receipt.md").read_text()
+
+    def test_a_new_leak_never_takes_over_the_name_of_an_old_one(self, leaky: Path) -> None:
+        assert _sweep(leaky, "--no-verify").exit_code == 0
+        (leaky / ".env").unlink()
+        (leaky / "b.py").write_text(f'k = "{GH2}"\n')
+        _commit(leaky)
+        assert _sweep(leaky, "--no-verify").exit_code == 0
+        assert (leaky / ".env").read_text() == f"GITHUB_TOKEN_2={GH2}\n"
+
+    def test_gitignore_even_if_the_value_is_already_stored(self, leaky: Path) -> None:
+        (leaky / ".env").write_text(f"MY_GH={GH}\n")
+        assert _sweep(leaky, "--no-verify").exit_code == 0
+        assert (leaky / ".gitignore").read_text() == ".env\n"
+        _git(leaky, "add", "-A")
+        assert ".env" not in _output(leaky, "ls-files").splitlines()
+
+    def test_entry_that_changed_since_it_was_planned(self, leaky: Path) -> None:
+        (leaky / "b.py").write_text(f'k = "{STRIPE}"\n')
+        _commit(leaky)
+        vault = LocalVault(leaky / ".env")
+        job = Sweep(Scan(str(leaky)), vault)
+        job.assign()
+        (leaky / ".env").write_text("STRIPE_API_KEY=another\n")
+        with pytest.raises(SweepError, match="STRIPE_API_KEY"):
+            job.store()
+        # Not even the entry without a conflict was written.
+        assert (leaky / ".env").read_text() == "STRIPE_API_KEY=another\n"
+
+    @pytest.mark.parametrize("newline", ["\\n", "\\r\\n"])
+    def test_one_line_private_key_is_stored_usable(self, repo: Path, newline: str) -> None:
+        pem = fakes.private_key()
+        (repo / "a.py").write_text(f'k = "{pem}"\n'.replace("\n", newline, pem.count("\n")))
+        _commit(repo)
+        assert _sweep(repo, "--no-verify").exit_code == 0
+        code = (repo / "a.py").read_text()
+        assert "PRIVATE KEY" not in code
+        name, stored = next(iter(LocalVault(repo / ".env")._entries().items()))
+        assert load_pem_private_key(stored.encode(), password=None)
+        # The stored form is recognised, so a second sweep adds nothing.
+        before = (repo / ".env").read_text()
+        _git(repo, "checkout", "a.py")
+        assert _sweep(repo, "--no-verify").exit_code == 0
+        assert (repo / ".env").read_text() == before and (repo / "a.py").read_text() == code
+        assert name in code
+
+    def test_vault_that_fails_during_the_check(
+        self, leaky: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def check(self: Sweep, *args: object, **kwargs: object) -> None:
+            raise RuntimeError("AWS Secrets Manager error for key 'X'")
+
+        monkeypatch.setattr("ashline.engine.Sweep.check", check)
+        result = _sweep(leaky)
+        assert result.exit_code == 2 and isinstance(result.exception, SystemExit)
+        assert "AWS Secrets Manager error" in result.output
+        assert _receipt(leaky)["findings"][0]["old_key_status"] == "unknown"
 
 
 @needs_gitleaks

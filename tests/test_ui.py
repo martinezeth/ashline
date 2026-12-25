@@ -393,6 +393,32 @@ class TestEncodedCopy:
         assert session.state()["summary"]["in_working_tree"] == 0
 
 
+class TestEnvVarNames:
+    def test_stored_name_survives_a_rescan_and_a_restart(
+        self, server: UIServer, repo: Path
+    ) -> None:
+        (repo / ".env").write_text("GITHUB_TOKEN=unrelated-value\n")
+        plan = request(server, "POST", "/api/sweep/preview").json["preview"]["plan_id"]
+        assert request(server, "POST", "/api/sweep/apply", {"plan_id": plan}).status == 200
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-m", "x")
+
+        def names(state: dict[str, Any]) -> set[str]:
+            return {f["env_var"] for f in state["findings"] if f["provider"] == "github"}
+
+        assert names(request(server, "POST", "/api/scan").json) == {"GITHUB_TOKEN_2"}
+        assert names(Session(str(repo)).state()) == {"GITHUB_TOKEN_2"}
+
+    def test_value_that_was_never_stored_has_no_name(self, repo: Path) -> None:
+        for name in ("app.py", "pay.py", ".env.example"):
+            (repo / name).unlink()
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-m", "x")
+        session = Session(str(repo))
+        assert {f["env_var"] for f in session.state()["findings"]} == {None}
+        assert "environment variable" not in session.t3_prompt({})["prompt"].split("What to do")[0]
+
+
 def _files(repo: Path) -> dict[str, bytes]:
     return {p.name: p.read_bytes() for p in repo.iterdir() if p.is_file()}
 

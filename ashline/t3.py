@@ -305,7 +305,7 @@ def _clean(value: str, limit: int = 200) -> str:
 
 def build_prompt(
     findings: list[Finding],
-    env_vars: dict[str, str],
+    env_vars: dict[str, str | None],
     statuses: dict[str, str],
     guard: LeakGuard,
     root: Path | None = None,
@@ -336,8 +336,8 @@ def build_prompt(
         shown = str(path.relative_to(root)) if root and path.is_relative_to(root) else f.file_path
         console = get_console_url(f.provider)
         line = f"- {f.handle}: {_clean(f.provider, 60)} key at {_clean(shown)}:{f.line}"
-        if f.handle in env_vars:
-            line += f", environment variable {env_vars[f.handle]}"
+        if name := env_vars.get(f.handle):
+            line += f", environment variable {name}"
         line += f", old key status: {statuses.get(f.handle, 'not checked')}"
         if console:
             line += f", revoke at {console}"

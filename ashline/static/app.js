@@ -89,6 +89,8 @@ function diffHTML(rows) {
 }
 
 /* ---------- status words ---------- */
+/* A key that is no longer in the code and was never stored has no variable. */
+const nameOf = f => f.env_var || `${f.provider} key`;
 const answer = code => code ? `HTTP ${code}` : "no answer";
 function statusOf(f) {
   if (f.old_key_status === "live") return ["fail", "Old Key Still Live"];
@@ -115,7 +117,7 @@ function renderSide() {
   const list = D.findings.map((x, n) => {
     const [k, t] = statusOf(x);
     return `<button class="item" id="item${n}" data-item="${n}" aria-current="${n === S.sel}">
-      <span class="nm">${esc(x.env_var)}</span><span class="id">${esc(x.handle)}</span>
+      <span class="nm">${esc(nameOf(x))}</span><span class="id">${esc(x.handle)}</span>
       <span class="full t2 mono">${esc(x.provider)} · ${esc(x.file_path)}:${x.line}</span>
       <span class="full st ${k}">${I[k](13)}${esc(t)}</span></button>`;
   }).join("");
@@ -124,13 +126,13 @@ function renderSide() {
   const steps = [
     step(done ? "pass" : "todo", f.encoded_in_file ? "Replace the encoded copy by hand" : f.replaced ? "Replaced in code" : done ? "Not in the current code" : f.in_vault_file ? (D.vault_file_tracked ? "Committed .env file" : "Kept in .env (local vault)") : "Replace in code",
       `<p>${esc(f.file_path)}, line ${f.line}${f.in_vault_file && !done ? (D.vault_file_tracked ? ". Untrack it: git rm --cached .env" : ". " + VAULT_KEPT) : ""}</p>`),
-    step(f.replaced ? "pass" : "todo", f.replaced ? "Old value stored in vault" : "Old value goes to the vault", `<p>${esc(vault().label)}, as ${esc(f.env_var)}</p>`),
+    step(f.replaced ? "pass" : "todo", f.replaced ? "Old value stored in vault" : f.env_var ? "Old value goes to the vault" : "Old value is not in the vault", `<p>${f.env_var ? `${esc(vault().label)}, as ${esc(f.env_var)}` : "It is no longer in the code, so nothing needs it"}</p>`),
     step(old === "revoked" ? "pass" : old === "live" ? "fail" : old ? "wait" : "todo",
       old === "revoked" ? "Old key revoked" : old === "live" ? '<span class="fail">Old Key Still Live</span>' : old ? "Not proven revoked" : "Revoke the old key",
       `<p>${old ? `Provider answered ${answer(f.old_http_code)}` : f.can_check ? "Then run the Deterministic Check" : "Ashline has no check for this provider"}</p>${consoleLink(f)}${f.docs ? '<p class="t3">Docs found with Exa</p>' : ""}`),
     step(fresh === "live" ? "pass" : fresh === "revoked" ? "fail" : "todo",
       fresh === "live" ? "New key works" : fresh === "revoked" ? "New key rejected" : "Put the new key in the vault",
-      `<p>${fresh && fresh !== "unknown" ? `Provider answered ${answer(f.new_http_code)}` : `Replace the old value of ${esc(f.env_var)}`}</p>`)
+      `<p>${fresh && fresh !== "unknown" ? `Provider answered ${answer(f.new_http_code)}` : f.env_var ? `Replace the old value of ${esc(f.env_var)}` : "Ashline does not know its entry, so it cannot check the new key"}</p>`)
   ].join("");
   $("#side").innerHTML = `
     <div class="side-h"><h2>${plural(D.summary.total, "leaked key")} found</h2><p>${D.summary.in_working_tree ? `${D.summary.in_working_tree} still in the code` : "None left in the current code"}</p></div>
@@ -167,7 +169,7 @@ function renderDetail() {
     <p>${f.in_vault_file && f.in_working_tree ? (D.vault_file_tracked ? "It is also the local vault, so Ashline does not rewrite it. Untrack it with git rm --cached .env." : VAULT_KEPT) : f.in_working_tree ? "Run a sweep preview to see the change." : f.encoded_in_file ? "The file holds this key in base64, URL or hex form, which Ashline does not rewrite. Edit the file yourself, then revoke the key." : "This key is not in the current files, but it is still in git history. Revoke it, then run the Deterministic Check."}</p></div>`;
   const warnings = (p && p.warnings || []).filter(w => w.startsWith(f.handle + " "));
   $("#detail").innerHTML = `
-    <div class="d-head"><h1>${esc(f.env_var)}</h1><span class="t2">Leaked ${esc(f.provider)} key in <span class="mono">${esc(f.file_path)}:${f.line}</span></span><div class="d-act">${D.t3_installed ? "" : t3Btn("t3Open", f, "T3 Code (optional)", "quiet")}${promptBtn("promptOpen", f)}${D.t3_installed ? t3Btn("t3Open", f, "Send to T3 Code") : ""}</div></div>
+    <div class="d-head"><h1>${esc(nameOf(f))}</h1><span class="t2">Leaked ${esc(f.provider)} key in <span class="mono">${esc(f.file_path)}:${f.line}</span></span><div class="d-act">${D.t3_installed ? "" : t3Btn("t3Open", f, "T3 Code (optional)", "quiet")}${promptBtn("promptOpen", f)}${D.t3_installed ? t3Btn("t3Open", f, "Send to T3 Code") : ""}</div></div>
     ${warnings.map(w => `<div class="banner wait"><strong>Check by hand</strong><p>${esc(w)}</p></div>`).join("")}${main}${guardHTML()}`;
 }
 
@@ -191,7 +193,7 @@ function renderChecks() {
     const [k, t] = checked ? statusOf(f) : ["todo", "Not checked"], bad = f.old_key_status === "live";
     const why = !f.can_check ? "No built-in check for this provider" : checked && !f.old_key_status ? "Needs both halves of the AWS key"
       : f.old_key_status === "unknown" ? (f.old_http_code === 403 ? "403 can mean missing permission or scope" : "Never counted as revoked") : bad ? "Revoke it, then check again" : "";
-    return `<tr><td><span class="top"><b class="mono b500">${esc(f.env_var)}</b><span class="mono t3">${esc(f.handle)}</span></span><span class="sub mono">${esc(f.provider)}</span></td>
+    return `<tr><td><span class="top"><b class="mono b500">${esc(nameOf(f))}</b><span class="mono t3">${esc(f.handle)}</span></span><span class="sub mono">${esc(f.provider)}</span></td>
       <td class="${bad ? "bad" : ""}">${cell(f.old_key_status, f.old_http_code, "Not checked")}</td><td>${newCell(f)}</td>
       <td class="${bad ? "bad" : ""}"><span class="res ${k === "todo" ? "t3" : k}">${I[k]()}${f.verified ? "Verified" : bad ? "Unrevoked Key" : k === "todo" ? "Not checked" : f.old_key_status === "revoked" ? esc(t) : "Not proven"}</span><span class="sub">${why}</span></td>
       <td><div class="act"><div><span class="top">${consoleLink(f)}</span><span class="sub">${f.docs ? "Docs found with Exa" : "Rotate and revoke here"}</span></div>${D.t3_installed ? t3Btn("t3Row" + f.handle, f, "Send to T3 Code") : promptBtn("promptRow" + f.handle, f)}</div></td></tr>`;
@@ -477,7 +479,7 @@ async function t3Refresh(threadsToo) {
 async function openT3(handle, from) {
   if (S.busy) return;
   Object.assign(T, { from, threads: null, thread: null, prompt: "", error: null, sending: false, installed: false });
-  $("#t3Scope").innerHTML = D.findings.map(f => `<option value="${esc(f.handle)}">${esc(f.handle)} · ${esc(f.env_var)}</option>`).join("") + (D.findings.length > 1 ? `<option value="">All ${D.findings.length} findings</option>` : "");
+  $("#t3Scope").innerHTML = D.findings.map(f => `<option value="${esc(f.handle)}">${esc(f.handle)} · ${esc(nameOf(f))}</option>`).join("") + (D.findings.length > 1 ? `<option value="">All ${D.findings.length} findings</option>` : "");
   $("#t3Scope").value = handle;
   T.environments = [{ kind: "local", label: "This computer" }];
   $("#t3Env").innerHTML = '<option value="0">This computer</option>';

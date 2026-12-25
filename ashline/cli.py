@@ -37,8 +37,8 @@ _SCAN_EXIT_CODES = (
 )
 _SWEEP_EXIT_CODES = (
     "Exit codes: 0 no old key is known to be live, 1 an old key is still live, 2 the sweep "
-    "could not run. Exit 0 does not prove revocation: keys reported as unknown are not proven "
-    "revoked. Use 'ashline verify' for that."
+    "or its check could not run. Exit 0 does not prove revocation: keys reported as unknown are "
+    "not proven revoked. Use 'ashline verify' for that."
 )
 _VERIFY_EXIT_CODES = (
     "Exit codes: 0 the signature is valid and every old key is revoked, 1 anything else, "
@@ -241,11 +241,16 @@ def sweep(
         input()
 
     results: dict[str, VerifyResult] = {}
+    check_failed = False
     if not no_verify:
         console.print("\n[bold]Deterministic Check:[/bold]")
         http_client = httpx.Client(timeout=15.0)
         try:
             results = job.check(http_client, on_result=_print_check)
+        except RuntimeError as exc:
+            # The code is already rewritten, so a receipt without any verdict is still written.
+            check_failed = True
+            console.print(f"[red]The check stopped:[/red] {escape(safe_detail(exc))}")
         finally:
             http_client.close()
 
@@ -265,6 +270,8 @@ def sweep(
     if live:
         console.print(f"[red]Unrevoked Key: {', '.join(live)} (Old Key Still Live)[/red]")
         raise typer.Exit(1)
+    if check_failed:
+        raise typer.Exit(2)
 
 
 def _print_check(finding: Finding, result: VerifyResult | None) -> None:

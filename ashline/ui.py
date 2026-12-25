@@ -36,12 +36,14 @@ from ashline.engine import (
     Sweep,
     SweepError,
     config_dir,
+    entry_names,
     get_commit_sha,
     get_repo_name,
     get_vault,
     load_signing_key,
     origin_url,
     safe_detail,
+    vault_value,
 )
 from ashline.exa_docs import get_console_url, lookup_revocation_docs_sync
 from ashline.llm import COMMON_MODELS, PROVIDER_DEFAULTS, LLMClient, LLMError
@@ -213,13 +215,19 @@ class Session:
         root = self.scan.root
         return str(path.relative_to(root)) if path.is_relative_to(root) else file_path
 
-    def _env_vars(self) -> dict[str, str]:
+    def _env_vars(self) -> dict[str, str | None]:
+        """The variable for each finding, or None for a value not known to be stored."""
         job = self.job or (self.plan.job if self.plan else None)
         if job and job.env_vars:
             return job.env_vars
-        return {f.handle: env_var_for(f) for f in self.scan.findings}
+        names = entry_names(self.scan.root, self.default_vault)
+        return {
+            f.handle: names.get(vault_value(f._raw_value))
+            or (env_var_for(f) if f.handle in self.scan.in_tree else None)
+            for f in self.scan.findings
+        }
 
-    def _finding(self, f: Finding, env_vars: dict[str, str]) -> dict[str, Any]:
+    def _finding(self, f: Finding, env_vars: dict[str, str | None]) -> dict[str, Any]:
         result = self.results.get(f.handle)
         return {
             **f.to_public_dict(),

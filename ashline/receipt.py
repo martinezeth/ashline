@@ -241,7 +241,7 @@ def render_markdown(receipt: dict[str, Any]) -> str:
             lines.append(
                 f"| {_md(f.get('handle', ''))} "
                 f"| {_md(f.get('provider', ''))} "
-                f"| {_md(f.get('env_var', ''))} "
+                f"| {_md(f.get('env_var') or '')} "
                 f"| {_md(old_str)} "
                 f"| {_md(new_str)} "
                 f"| {'yes' if verified else 'no'} |"
