@@ -1,0 +1,15 @@
+title = "Ashline"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Made-up keys in the first versions of the tests"
+condition = "AND"
+commits = [
+  "34fe41e84f7fe4869f99a8ff0aacef6013011e01",
+  "3a2da482cca1e1db2c55102742fb17448c21ef12",
+  "4e87b8148459007b76eea22df1618d0f3b35527a",
+  "5ca2b603320dcead7f107218309fce1f19a95447",
+]
+paths = ['''^tests/''']
