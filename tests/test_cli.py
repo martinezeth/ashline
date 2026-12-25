@@ -39,7 +39,7 @@ def test_scan_help() -> None:
 
 def test_keygen(tmp_path: Path) -> None:
     out_dir = str(tmp_path / "keys")
-    result = runner.invoke(app, ["keygen", "--out-dir", out_dir, "--key-id", "test-key"])
+    result = runner.invoke(app, ["keygen", "--out-dir", out_dir])
     assert result.exit_code == 0
     assert (tmp_path / "keys" / "ashline.pem").exists()
     assert (tmp_path / "keys" / "ashline.pub").exists()
@@ -197,9 +197,7 @@ def test_e2e_sweep_no_llm(tmp_path: Path) -> None:
 
     key_dir = tmp_path / "keys"
     key_dir.mkdir()
-    keygen_result = runner.invoke(
-        app, ["keygen", "--out-dir", str(key_dir), "--key-id", "e2e-key"]
-    )
+    keygen_result = runner.invoke(app, ["keygen", "--out-dir", str(key_dir)])
     assert keygen_result.exit_code == 0
 
     sweep_result = runner.invoke(
@@ -276,9 +274,7 @@ def test_e2e_sweep_old_key_revoked_receipt_passes(tmp_path: Path) -> None:
 
     key_dir = tmp_path / "keys"
     key_dir.mkdir()
-    keygen_result = runner.invoke(
-        app, ["keygen", "--out-dir", str(key_dir), "--key-id", "e2e-key"]
-    )
+    keygen_result = runner.invoke(app, ["keygen", "--out-dir", str(key_dir)])
     assert keygen_result.exit_code == 0
 
     mock_client = _mock_http_client_factory({"api.github.com": 401})
@@ -345,7 +341,7 @@ def test_e2e_sweep_old_key_still_live_receipt_fails(tmp_path: Path) -> None:
 
     key_dir = tmp_path / "keys"
     key_dir.mkdir()
-    runner.invoke(app, ["keygen", "--out-dir", str(key_dir), "--key-id", "e2e-key"])
+    runner.invoke(app, ["keygen", "--out-dir", str(key_dir)])
 
     mock_client = _mock_http_client_factory({"api.github.com": 200})
     with patch("ashline.cli.httpx.Client", return_value=mock_client):
@@ -401,7 +397,7 @@ def test_e2e_sweep_no_verify_flag(tmp_path: Path) -> None:
 
     key_dir = tmp_path / "keys"
     key_dir.mkdir()
-    runner.invoke(app, ["keygen", "--out-dir", str(key_dir), "--key-id", "e2e-key"])
+    runner.invoke(app, ["keygen", "--out-dir", str(key_dir)])
 
     sweep_result = runner.invoke(
         app,
@@ -444,7 +440,7 @@ def test_e2e_sweep_vault_in_repo_root(tmp_path: Path) -> None:
 
     key_dir = tmp_path / "keys"
     key_dir.mkdir()
-    runner.invoke(app, ["keygen", "--out-dir", str(key_dir), "--key-id", "e2e-key"])
+    runner.invoke(app, ["keygen", "--out-dir", str(key_dir)])
 
     sweep_result = runner.invoke(
         app,

@@ -463,6 +463,13 @@ class TestTrackedVaultFile:
         _git(repo, "rm", "--cached", ".env")
         assert request(server, "POST", "/api/sweep/apply", {"plan_id": plan}).status == 200
 
+    def test_linked_receipt_folder_is_refused(
+        self, server: UIServer, repo: Path, tmp_path: Path
+    ) -> None:
+        (repo / ".ashline").symlink_to(tmp_path)
+        reply = request(server, "POST", "/api/sweep/preview")
+        assert reply.status == 409 and ".ashline" in reply.json["error"]
+
     def test_symlink_is_refused(self, server: UIServer, repo: Path) -> None:
         (repo / ".env").symlink_to(".env.example")
         reply = request(server, "POST", "/api/sweep/preview")

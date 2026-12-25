@@ -403,7 +403,6 @@ def keygen(
         "--out-dir",
         help="Output directory for keypair",
     ),
-    key_id: str = typer.Option("local-dev-key", "--key-id", help="Key identifier"),
     force: bool = typer.Option(False, "--force", help="Replace an existing keypair"),
 ) -> None:
     """Generate an Ed25519 keypair for receipt signing."""
@@ -423,7 +422,7 @@ def keygen(
     write_private_key(priv_path, private_pem)
     pub_path.write_bytes(public_pem)
 
-    console.print(f"[green]Keypair generated (key_id: {escape(key_id)})[/green]")
+    console.print("[green]Keypair generated[/green]")
     console.print(f"  Public key: {escape(str(pub_path))}")
     console.print("[dim]  Private key stored securely (contents not displayed)[/dim]")
 

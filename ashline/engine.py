@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
 import subprocess
 from collections.abc import Callable
 from dataclasses import replace
@@ -130,6 +131,30 @@ def write_private_key(path: Path, pem: bytes) -> None:
     with os.fdopen(fd, "wb") as handle:
         handle.write(pem)
     path.chmod(0o600)
+
+
+def _receipt_dir(root: Path) -> Path:
+    """The folder for receipts, or a SweepError if writing there could reach another place."""
+    folder = root / ".ashline"
+    if folder.is_symlink():
+        raise SweepError(".ashline is a symbolic link, so the receipt cannot be written safely.")
+    if folder.exists() and not folder.is_dir():
+        raise SweepError(".ashline is not a folder, so the receipt cannot be written.")
+    for name in ("receipt.json", "receipt.md"):
+        if (folder / name).is_dir():
+            raise SweepError(f".ashline/{name} is a folder, so the receipt cannot be written.")
+    return folder
+
+
+def _replace_file(path: Path, text: str) -> None:
+    """Write text to path in one step. A link at path is replaced, not followed."""
+    temporary = path.with_name(f".{path.name}.{secrets.token_hex(8)}")
+    try:
+        with open(temporary, "x", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def load_signing_key(
@@ -307,6 +332,8 @@ class Scan:
 
     def __init__(self, path: str) -> None:
         self.path = path
+        # Read first: a commit made during the scan was not scanned.
+        self.commit = get_commit_sha(path)
         self.findings = run_gitleaks(path)
         self.root = git_root(path).resolve()
         self.in_tree: set[str] = set()
@@ -389,10 +416,11 @@ class Sweep:
         )
 
     def preflight(self) -> None:
-        """Raise VaultFileError if store() would have to write to an unsafe local vault file.
+        """Raise if the receipt, or store() on a local vault, would write to an unsafe place.
 
         Writes nothing, so callers can refuse before a model is asked or a file is changed.
         """
+        _receipt_dir(self.scan.root)
         if isinstance(self.vault, LocalVault) and any(
             self.vault.find_key(vault_value(f._raw_value)) is None for f in self.rewritable
         ):
@@ -529,16 +557,16 @@ class Sweep:
                 }
             )
         receipt = create_receipt(
-            repo=get_repo_name(self.scan.path),
-            commit_sha=get_commit_sha(self.scan.path),
+            repo=get_repo_name(str(self.scan.root)),
+            commit_sha=self.scan.commit,
             event_type="leak",
             wire_secrets_sent=self.guard.wire_secrets_sent,
             findings=entries,
             private_key_pem=private_key_pem,
             key_id=key_id,
         )
-        out_dir = self.scan.root / ".ashline"
+        out_dir = _receipt_dir(self.scan.root)
         out_dir.mkdir(exist_ok=True)
-        (out_dir / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
-        (out_dir / "receipt.md").write_text(render_markdown(receipt))
+        _replace_file(out_dir / "receipt.json", json.dumps(receipt, indent=2) + "\n")
+        _replace_file(out_dir / "receipt.md", render_markdown(receipt))
         return receipt

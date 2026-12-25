@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import shutil
 import subprocess
+import textwrap
 from pathlib import Path
 
 import httpx
@@ -15,9 +17,9 @@ from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from typer.testing import CliRunner, Result
 
 from ashline.cli import app
-from ashline.engine import Scan, Sweep, SweepError, get_repo_name
+from ashline.engine import Scan, Sweep, SweepError, get_commit_sha, get_repo_name
 from ashline.receipt import create_receipt, generate_keypair
-from ashline.scanner import run_gitleaks
+from ashline.scanner import Finding, run_gitleaks
 from ashline.vaults.local import LocalVault
 from tests import fakes
 
@@ -985,6 +987,99 @@ def test_action_scripts_do_not_interpolate_expressions() -> None:
             assert "${{" not in line, line
             block_indent = indent
     assert checked > 20
+
+
+def _verify_step() -> str:
+    """The shell script of the Action's "Verify receipt" step."""
+    text = (Path(__file__).parent.parent / "action.yml").read_text()
+    step = text.split("- name: Verify receipt", 1)[1].split("    - name:", 1)[0]
+    return textwrap.dedent(step.split("run: |\n", 1)[1])
+
+
+@pytest.mark.parametrize("private", [True, False])
+def test_action_refuses_a_private_key(tmp_path: Path, private: bool) -> None:
+    pem = generate_keypair()[0 if private else 1].decode()
+    (tmp_path / "ashline").write_text("#!/bin/sh\necho called\n")
+    (tmp_path / "ashline").chmod(0o755)
+    done = subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", _verify_step()],
+        env={
+            "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}", "PUBKEY": pem, "RECEIPT": "r",
+            "RUNNER_TEMP": str(tmp_path), "GITHUB_OUTPUT": str(tmp_path / "out"),
+        },
+        capture_output=True, text=True,
+    )
+    assert pem.splitlines()[1] not in done.stdout + done.stderr
+    assert (done.returncode != 0) is private
+    assert ("::error::" in done.stdout and "private key" in done.stdout) is private
+    assert ("called" in done.stdout) is not private
+    assert (tmp_path / "ashline.pub").exists() is not private
+
+
+@needs_gitleaks
+class TestWritingTheReceipt:
+    @pytest.fixture
+    def leaky(self, repo: Path) -> Path:
+        (repo / "sub").mkdir()
+        (repo / "sub" / "a.py").write_text(f'k = "{GH}"\n')
+        _commit(repo)
+        return repo
+
+    def test_names_the_commit_that_was_scanned(
+        self, leaky: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        scanned = get_commit_sha(str(leaky))
+
+        def scan_then_commit(path: str) -> list[Finding]:
+            findings = run_gitleaks(path)
+            _git(leaky, "commit", "--allow-empty", "-m", "later")
+            return findings
+
+        monkeypatch.setattr("ashline.engine.run_gitleaks", scan_then_commit)
+        assert _sweep(leaky, "--no-verify").exit_code == 0
+        assert get_commit_sha(str(leaky)) != scanned
+        assert _receipt(leaky)["commit_sha"] == scanned
+
+    def test_repo_name_from_a_subfolder_without_a_remote(self, leaky: Path) -> None:
+        _git(leaky, "remote", "remove", "origin")
+        assert _sweep(leaky / "sub", "--no-verify").exit_code == 0
+        assert _receipt(leaky)["repo"] == "repo"
+
+    @pytest.mark.parametrize("kind", ["link", "dangling link", "file", "receipt folder"])
+    def test_an_unsafe_folder_is_refused_first(
+        self, leaky: Path, tmp_path: Path, kind: str
+    ) -> None:
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        folder = leaky / ".ashline"
+        if kind == "file":
+            folder.write_text("x")
+        elif kind == "receipt folder":
+            (folder / "receipt.json").mkdir(parents=True)
+        else:
+            folder.symlink_to(outside if kind == "link" else tmp_path / "none")
+        result = _sweep(leaky, "--no-verify")
+        assert result.exit_code == 2 and ".ashline" in result.output
+        assert isinstance(result.exception, SystemExit)
+        assert list(outside.iterdir()) == [] and not (tmp_path / "none").exists()
+        assert GH in (leaky / "sub" / "a.py").read_text() and not (leaky / ".env").exists()
+
+    def test_linked_receipt_files_are_replaced(self, leaky: Path, tmp_path: Path) -> None:
+        (leaky / ".ashline").mkdir()
+        for name in ("receipt.json", "receipt.md"):
+            (tmp_path / name).write_text("keep")
+            (leaky / ".ashline" / name).symlink_to(tmp_path / name)
+        assert _sweep(leaky, "--no-verify").exit_code == 0
+        assert _receipt(leaky)["findings"]
+        for name in ("receipt.json", "receipt.md"):
+            assert (tmp_path / name).read_text() == "keep"
+            assert not (leaky / ".ashline" / name).is_symlink()
+        assert len(list((leaky / ".ashline").iterdir())) == 2
+
+
+def test_keygen_has_no_key_id_option(tmp_path: Path) -> None:
+    result = runner.invoke(app, ["keygen", "--out-dir", str(tmp_path), "--key-id", "x"])
+    assert result.exit_code == 2 and not (tmp_path / "ashline.pem").exists()
 
 
 @needs_gitleaks

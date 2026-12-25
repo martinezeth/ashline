@@ -53,7 +53,7 @@ ashline ui .
 | `ashline sweep [PATH]` | Rewrite, store, check and sign. `--vault`, `--provider`, `--model`, `--base-url`, `--no-llm`, `--no-verify`, `--yes` |
 | `ashline verify` | Verify a receipt. `--receipt`, `--pubkey`, `--fail-on-unverified`, `--report FILE`, `--json` |
 | `ashline ui [PATH]` | Open the local web UI. `--port`, `--no-open`, `--vault` |
-| `ashline keygen` | Create a signing keypair. `--out-dir`, `--key-id`, `--force` |
+| `ashline keygen` | Create a signing keypair. `--out-dir`, `--force` |
 
 JSON output holds handles, fingerprints, locations and statuses, never a detected value.
 
@@ -237,7 +237,7 @@ If the model fails, Ashline falls back to its built-in rewrite.
 
 `wire_secrets_sent` counts model requests that Leak Guard blocked. `ashline verify` needs a valid Ed25519 signature, a count of 0, and `revoked` for every old key. `--fail-on-unverified` also fails when a replacement key was checked and does not work.
 
-A receipt shows what the holder of the signing key recorded at that time. It is only as trustworthy as that key.
+A receipt shows what the holder of the signing key recorded at that time. It is only as trustworthy as that key. `commit_sha` is the commit that was checked out when the scan started, which is usually the one before your fix. The signature does not cover `key_id`: it is only a label, and `ashline verify` ignores it.
 
 The keypair is `~/.config/ashline/ashline.pem` (private, mode `0600`) and `ashline.pub`. It is created on first use and then reused.
 
@@ -270,7 +270,8 @@ jobs:
 The PR Gate verifies the receipt and posts the result as a comment. With `fail-on-unverified: "true"`, the default, a bad receipt fails the check. Make the check required to block merging.
 
 - Put the public key's PEM text in a repository variable. With a path inside the repository, a pull request could replace the key and sign its own receipt.
-- The gate does not check that the receipt was made for this pull request's commit. Compare the commit shown in the comment.
+- The gate does not check that the receipt was made for this pull request. Compare the commit shown in the comment: it should be the one your fix is based on.
+- If the `public-key` input holds a private key, the Action stops and posts nothing.
 - Pull requests from forks get no comment, because their token is read-only.
 
 ## Testing status
@@ -287,7 +288,7 @@ No integration with an outside account or service has been verified live. "Mocke
 | 1Password vault | Mocked `op` command | No |
 | AWS Secrets Manager vault | Mocked `boto3` client | No |
 | Exa lookup | Mocked HTTP replies | No |
-| GitHub Action | One static check that inputs are never pasted into its scripts. The `ashline verify` command it runs is tested | No |
+| GitHub Action | A static check that inputs are never pasted into its scripts, and a run of its verify script. The `ashline verify` command it runs is tested | No |
 | T3 Code handoff | Mocked `t3` and `ssh` commands. Links are checked as text, not opened | No |
 
 Before you rely on a beta integration, try it with a key or account you can afford to lose.

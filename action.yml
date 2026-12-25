@@ -39,6 +39,10 @@ runs:
         RECEIPT: ${{ inputs.receipt-path }}
         PUBKEY: ${{ inputs.public-key }}
       run: |
+        if [[ "$PUBKEY" == *"PRIVATE KEY"* ]]; then
+          echo "::error::The public-key input holds a private key. Use the text of ashline.pub. The private key may now be in this workflow's logs, so replace it: ashline keygen --force"
+          exit 1
+        fi
         if [[ "$PUBKEY" == *"BEGIN PUBLIC KEY"* ]]; then
           printf '%s\n' "$PUBKEY" > "$RUNNER_TEMP/ashline.pub"
           PUBKEY="$RUNNER_TEMP/ashline.pub"

@@ -252,7 +252,7 @@ class Session:
         receipt = self.receipt()
         return {
             "version": __version__,
-            "repo": get_repo_name(self.path),
+            "repo": get_repo_name(str(self.scan.root)),
             "commit": get_commit_sha(self.path),
             "root": str(self.scan.root),
             "scanned_at": self.scanned_at,
@@ -393,7 +393,7 @@ class Session:
             raise ApiError(409, "No leaked value is left in the working tree to rewrite.")
         try:
             job.preflight()
-        except VaultFileError as exc:
+        except (VaultFileError, SweepError) as exc:
             raise ApiError(409, str(exc)) from None
         except Exception as exc:
             raise ApiError(502, f"Vault error: {safe_detail(exc)}") from None

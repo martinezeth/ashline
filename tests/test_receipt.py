@@ -1,18 +1,22 @@
 from __future__ import annotations
 
+import base64
 import json
+from pathlib import Path
 
 import pytest
 
 from ashline.receipt import (
     canonical_json,
     create_receipt,
+    evaluate_receipt,
     generate_keypair,
     generate_receipt_id,
     render_markdown,
     sign_receipt,
     verify_receipt,
 )
+from tests import fakes
 
 
 def _sample_finding(old_key_status: str = "revoked", old_http_code: int | None = 401) -> dict:
@@ -217,3 +221,57 @@ def test_create_receipt_rejects_unknown_event_type() -> None:
     priv, _pub = generate_keypair()
     with pytest.raises(ValueError, match="event_type"):
         create_receipt("r", "c", "party", 0, [_sample_finding()], priv, "k")
+
+
+class TestPublicKeyProblems:
+    def _evaluate(self, tmp_path: Path, pub: Path) -> tuple[str, str]:
+        priv, _pub = generate_keypair()
+        path = tmp_path / "receipt.json"
+        path.write_text(json.dumps(sign_receipt(_sample_receipt(), priv, "k")))
+        _receipt, signature, errors = evaluate_receipt(path, pub, True)
+        assert len(errors) == 1
+        return signature, errors[0]
+
+    def test_a_key_given_as_the_path_is_never_repeated(self, tmp_path: Path) -> None:
+        pem = generate_keypair()[0].decode()
+        body = "".join(pem.splitlines()[1:-1])
+        long_pem = fakes.private_key()
+        for value in (pem, pem.replace("\n", " "), pem.replace("\n", "\\n"), body, long_pem):
+            signature, error = self._evaluate(tmp_path, Path(value))
+            assert signature == "not checked"
+            assert error.startswith("Public key not found")
+            assert body[:20] not in error and "KEY-----" not in error
+            assert long_pem.splitlines()[1][:20] not in error
+
+    def test_a_very_long_path_is_not_a_crash(self, tmp_path: Path) -> None:
+        signature, error = self._evaluate(tmp_path, Path("k" * 5000))
+        assert signature == "not checked" and "kkk" not in error
+
+    def test_a_normal_path_is_shown(self, tmp_path: Path) -> None:
+        missing = tmp_path / "keys" / "ashline.pub"
+        assert str(missing) in self._evaluate(tmp_path, missing)[1]
+
+    def test_an_unusable_key_file_is_named_as_the_problem(self, tmp_path: Path) -> None:
+        from cryptography.hazmat.primitives.asymmetric.ec import SECP256R1, generate_private_key
+        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+        other = generate_private_key(SECP256R1()).public_key().public_bytes(
+            Encoding.PEM, PublicFormat.SubjectPublicKeyInfo
+        )
+        private = generate_keypair()[0]
+        for content, reason in (
+            (b"", "empty"),
+            (b"hello", "not a PEM public key"),
+            (base64.b64encode(b"x" * 40), "not a PEM public key"),
+            (other, "Ed25519"),
+            (private, "private key"),
+        ):
+            pub = tmp_path / "k.pub"
+            pub.write_bytes(content)
+            signature, error = self._evaluate(tmp_path, pub)
+            assert signature == "not checked", content
+            assert error.startswith("Public key") and reason in error
+            assert private.decode().splitlines()[1] not in error
+
+    def test_verify_receipt_blames_the_key_before_the_signature(self) -> None:
+        assert "Public key" in verify_receipt(_sample_receipt(), b"hello")[1][0]

@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import json
+import re
 import secrets
 import string
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from cryptography.exceptions import InvalidSignature
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PrivateKey,
     Ed25519PublicKey,
@@ -67,11 +68,19 @@ def public_pem_for(private_key_pem: bytes) -> bytes:
 
 
 def load_public_key(pem: bytes) -> Ed25519PublicKey:
+    """Load the key, or raise a ValueError that says what is wrong without quoting it."""
     from cryptography.hazmat.primitives.serialization import load_pem_public_key
 
-    key = load_pem_public_key(pem)
+    if b"PRIVATE KEY" in pem:
+        raise ValueError("Public key is a private key. Use ashline.pub instead")
+    if not pem.strip():
+        raise ValueError("Public key is empty")
+    try:
+        key = load_pem_public_key(pem)
+    except (ValueError, UnsupportedAlgorithm):
+        raise ValueError("Public key is not a PEM public key") from None
     if not isinstance(key, Ed25519PublicKey):
-        raise TypeError("Expected an Ed25519 public key")
+        raise ValueError("Public key is not an Ed25519 key")
     return key
 
 
@@ -90,6 +99,10 @@ def sign_receipt(receipt: dict[str, Any], private_key_pem: bytes, key_id: str) -
 
 def verify_signature(receipt: dict[str, Any], public_key_pem: bytes) -> list[str]:
     """Return signature problems; an empty list means the signature is valid."""
+    try:
+        public_key = load_public_key(public_key_pem)
+    except ValueError as exc:
+        return [str(exc)]
     sig_block = receipt.get("signature")
     if not isinstance(sig_block, dict):
         return ["Missing or invalid signature block"]
@@ -101,7 +114,7 @@ def verify_signature(receipt: dict[str, Any], public_key_pem: bytes) -> list[str
         return ["Signature is not valid hex"]
 
     try:
-        load_public_key(public_key_pem).verify(sig_bytes, canonical_json(receipt))
+        public_key.verify(sig_bytes, canonical_json(receipt))
     except InvalidSignature:
         return ["Signature verification failed"]
     except Exception as exc:
@@ -152,22 +165,43 @@ def verify_receipt(receipt: dict[str, Any], public_key_pem: bytes) -> tuple[bool
     return not errors, errors
 
 
+def _is_file(path: Path) -> bool:
+    try:
+        return path.is_file()
+    except (OSError, ValueError):  # for example a value too long to be a path
+        return False
+
+
+def _shown_path(path: Path) -> str:
+    """": path", or nothing if the value may be a key given by mistake: reports are public."""
+    text = str(path)
+    is_key = "-----" in text or re.fullmatch(r"[A-Za-z0-9+/=]{40,}", text)
+    return "" if is_key or len(text) >= 200 or len(text.splitlines()) > 1 else f": {text}"
+
+
 def evaluate_receipt(
     receipt_path: str | Path, pub_path: Path, fail_on_unverified: bool, pub_hint: str = ""
 ) -> tuple[dict[str, Any] | None, str, list[str]]:
     """Return (receipt, signature state, problems). No problems means verification passes."""
     receipt_file = Path(receipt_path)
-    if not receipt_file.is_file():
+    if not _is_file(receipt_file):
         return None, "not checked", [f"Receipt not found: {receipt_path}"]
-    if not pub_path.is_file():
-        return None, "not checked", [f"Public key not found: {pub_path}{pub_hint}"]
+    if not _is_file(pub_path):
+        return None, "not checked", [f"Public key not found{_shown_path(pub_path)}{pub_hint}"]
+    try:
+        public_key_pem = pub_path.read_bytes()
+        load_public_key(public_key_pem)
+    except OSError as exc:
+        return None, "not checked", [f"Public key could not be read ({type(exc).__name__})"]
+    except ValueError as exc:
+        return None, "not checked", [f"{exc}{_shown_path(pub_path)}"]
     try:
         receipt = json.loads(receipt_file.read_bytes())
     except (ValueError, RecursionError):
         receipt = None
     if not isinstance(receipt, dict):
         return None, "not checked", [f"Receipt is not a valid JSON object: {receipt_path}"]
-    errors = verify_signature(receipt, pub_path.read_bytes())
+    errors = verify_signature(receipt, public_key_pem)
     if errors:
         return receipt, "invalid", errors
     errors = check_claims(receipt)
