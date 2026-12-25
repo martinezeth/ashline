@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import ast
+import json
 import re
 import sys
+import tomllib
 import warnings
 from collections.abc import Callable
 from pathlib import Path
@@ -59,7 +61,17 @@ _SHELL_LITERAL_RE = re.compile(
     re.DOTALL | re.VERBOSE,
 )
 _KUBERNETES_SECRET_RE = re.compile(r"^kind:[ \t]*[\"']?Secret\b", re.MULTILINE)
-_JSX_ATTRIBUTE_RE = re.compile(r"<[A-Za-z][^<>;(){}]*\s[\w-]+=$")
+# TypeScript files without JSX, where "<" is never a tag.
+_NO_JSX_EXTS = frozenset({".ts", ".mts", ".cts"})
+_ATTRIBUTE_NAME_RE = re.compile(r"(?<![\w:.$-])[\w:-]+(\s*)=\s*$")
+_WORD_END_RE = re.compile(r"[\w:.$-]+$")
+# Tokens that start or end something, in code and in the text of a template literal.
+_JS_CODE_TOKEN_RE = re.compile(
+    r"""//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|[`{}]""", re.DOTALL
+)
+_JS_TEMPLATE_TOKEN_RE = re.compile(r"\\.|`|\$\{", re.DOTALL)
+_BLOCK_SCALAR_RE = re.compile(r"[|>][-+0-9]*\s*(#.*)?$")
+_BY_HAND = "could not be rewritten safely; edit this file by hand"
 
 # The only shapes an LLM snippet may take. Anything else could smuggle arbitrary code
 # (or a hardcoded default) into the repository.
@@ -143,10 +155,107 @@ def _rewrite_python(content: str, secret: str, env_var: str, whole: str | None) 
     return _PY_LITERAL_RE.sub(repl, content)
 
 
-def _rewrite_js(content: str, secret: str, env_var: str, whole: str, jsx: bool) -> str:
+def _template_expressions(content: str) -> list[tuple[int, int]]:
+    """Where the code inside each ${...} of a JavaScript template literal starts and ends."""
+    spans: list[tuple[int, int]] = []
+    # For each open ${: where it starts, and how many braces are open inside it.
+    open_expressions: list[list[int]] = []
+    in_template = False
+    position = 0
+    while m := (_JS_TEMPLATE_TOKEN_RE if in_template else _JS_CODE_TOKEN_RE).search(
+        content, position
+    ):
+        token, position = m.group(0), m.end()
+        if token == "`":
+            in_template = not in_template
+        elif token == "${" and in_template:
+            open_expressions.append([position, 0])
+            in_template = False
+        elif token == "{" and open_expressions:
+            open_expressions[-1][1] += 1
+        elif token == "}" and open_expressions:
+            if open_expressions[-1][1]:
+                open_expressions[-1][1] -= 1
+            else:
+                spans.append((open_expressions.pop()[0], m.start()))
+                in_template = True
+    return spans + [(start, len(content)) for start, _ in open_expressions]
+
+
+def _without_literals(content: str) -> str:
+    """content at the same length, with comments and the text of strings blanked out."""
+
+    def blank(m: re.Match[str]) -> str:
+        text = m.group(0)
+        if m.group("comment"):
+            return " " * len(text)
+        return text[0] + "_" * (len(text) - 2) + text[-1]
+
+    return _JS_LITERAL_RE.sub(blank, content)
+
+
+def _is_jsx_attribute(code: str, end: int) -> bool | None:
+    """Whether the string at end is the value of a JSX attribute. None means it is unclear.
+
+    Walks back over earlier attributes to the tag they belong to. code has no literals left.
+    """
+    name = _ATTRIBUTE_NAME_RE.search(code, max(0, end - 200), end)
+    if not name:
+        return False
+    i = name.start()
+    while True:
+        spaced = i
+        while i and code[i - 1].isspace():
+            i -= 1
+        if not i:
+            return False
+        char = code[i - 1]
+        if char == "}":
+            depth = 0
+            while i:
+                i -= 1
+                depth += {"}": 1, "{": -1}.get(code[i], 0)
+                if not depth:
+                    break
+            if depth:
+                return None
+            inner = code[i + 1 :].lstrip()
+            if inner.startswith(("...", "}")):
+                continue  # {...props}, or a comment
+        elif char in "\"'":
+            i = code.rfind(char, 0, i - 1)
+            if i < 0:
+                return None
+        elif word := _WORD_END_RE.search(code, max(0, i - 200), i):
+            if code[word.start() - 1 : word.start()] == "<":
+                return True
+            if i == spaced or word.group(0) in ("const", "let", "var", "return"):
+                return False
+            i = word.start()
+            continue  # an attribute without a value
+        else:
+            # A type argument, as in <List<Item> key="...">, looks like the end of a tag. With
+            # spaces around the equals sign it is an assignment, which JSX is not written like.
+            return None if char == ">" and not name.group(1) else False
+        # A value: its attribute name must come right before it.
+        value_name = _ATTRIBUTE_NAME_RE.search(code, max(0, i - 200), i)
+        if not value_name:
+            return False
+        i = value_name.start()
+
+
+def _rewrite_js(content: str, secret: str, env_var: str, whole: str, jsx: bool) -> str | None:
+    """Replace secret in every literal, or return None if one cannot be replaced safely."""
+    # A string in ${...} would need its own kind of rewrite, and quotes there are ambiguous.
+    for start, end in _template_expressions(content):
+        if secret in content[start:end]:
+            return None
     embedded = f"${{process.env.{env_var}}}"
+    code = _without_literals(content) if jsx else ""
+    unclear = False
 
     def repl(m: re.Match[str]) -> str:
+        nonlocal unclear
         text = m.group(0)
         if secret not in text:
             return text
@@ -161,12 +270,14 @@ def _rewrite_js(content: str, secret: str, env_var: str, whole: str, jsx: bool) 
         else:
             parts = [p.replace("`", "\\`").replace("${", "\\${") for p in body.split(secret)]
             result = "`" + embedded.join(parts) + "`"
-        before = content[max(0, m.start() - 500) : m.start()]
-        if jsx and _JSX_ATTRIBUTE_RE.search(before):
+        attribute = _is_jsx_attribute(code, m.start()) if jsx else False
+        if attribute:
             return "{" + result + "}"
-        return (" " if before[-1:].isalnum() else "") + result
+        unclear = unclear or attribute is None
+        return (" " if content[m.start() - 1 : m.start()].isalnum() else "") + result
 
-    return _JS_LITERAL_RE.sub(repl, content)
+    result = _JS_LITERAL_RE.sub(repl, content)
+    return None if unclear or secret in result else result
 
 
 def _rewrite_shell(content: str, secret: str, env_var: str) -> str:
@@ -189,15 +300,61 @@ def _rewrite_shell(content: str, secret: str, env_var: str) -> str:
     return content.replace(secret, ref)
 
 
+def _in_block_scalar(content: str, line_start: int) -> bool:
+    """Whether the YAML line at line_start is text under a key that ends in | or >."""
+    line = content[line_start:].split("\n", 1)[0]
+    indent = len(line) - len(line.lstrip())
+    for previous in reversed(content[:line_start].split("\n")):
+        if not indent:
+            break
+        width = len(previous) - len(previous.lstrip())
+        if previous.strip() and width < indent:
+            if _BLOCK_SCALAR_RE.search(previous):
+                return True
+            indent = width
+    return False
+
+
 def _rewrite_config(content: str, secret: str, env_var: str, ext: str) -> str:
+    """Replace only the value. Quotes around it stay, whatever they belong to."""
     ref = f"${{{env_var}}}"
-    whole = ref if ext == ".env" else f'"{ref}"'
-    for quote in ('"', "'"):
-        content = content.replace(quote + secret + quote, whole)
-    if ext in (".yaml", ".yml"):
-        pattern = rf"((?::|-)[ \t]+){re.escape(secret)}(?=\s|$)"
-        content = re.sub(pattern, lambda m: m.group(1) + whole, content)
+    value = re.escape(secret)
+    if ext == ".env":
+        # Quotes around the whole value go, so that it reads like any other reference.
+        content = re.sub(
+            rf"""^([ \t]*(?:export[ \t]+)?[\w.-]+[ \t]*=[ \t]*)"""
+            rf"""(["']){value}\2(?=[ \t]*(?:\#.*)?$)""",
+            lambda m: m.group(1) + ref,
+            content,
+            flags=re.MULTILINE,
+        )
+    elif ext in (".yaml", ".yml"):
+        # A bare value needs quotes, because { and } mean something in YAML.
+        source = content
+
+        def quoted(m: re.Match[str]) -> str:
+            block = _in_block_scalar(source, m.start())
+            return m.group(1) + (ref if block else f'"{ref}"')
+
+        content = re.sub(
+            rf"""^([ \t]*(?:-[ \t]+)*(?:-[ \t]+|[^\s"'#][^"'#\n]*?:[ \t]+|"[^"\n]*":[ \t]+))"""
+            rf"""{value}(?=[ \t]*(?:[ \t]\#.*)?$)""",
+            quoted,
+            content,
+            flags=re.MULTILINE,
+        )
     return content.replace(secret, ref)
+
+
+def _parses(content: str, ext: str) -> bool:
+    try:
+        if ext == ".json":
+            json.loads(content)
+        elif ext == ".toml":
+            tomllib.loads(content)
+    except (ValueError, RecursionError):
+        return False
+    return True
 
 
 def _replace_secret_in_content(
@@ -210,20 +367,21 @@ def _replace_secret_in_content(
             candidate = _rewrite_python(content, secret, env_var, whole)
             if secret not in candidate and (not must_parse or _parse_python(candidate)):
                 return candidate, None
-        return content, "could not be rewritten safely; edit this file by hand"
+        return content, _BY_HAND
 
     if ext in _JS_EXTS:
         whole_js = snippet or f"process.env.{env_var}"
-        content = _rewrite_js(content, secret, env_var, whole_js, jsx=ext in (".jsx", ".tsx"))
-        if secret in content:
-            return content, "could not be rewritten safely; edit this file by hand"
-        return content, None
+        rewritten = _rewrite_js(content, secret, env_var, whole_js, jsx=ext not in _NO_JSX_EXTS)
+        return (content, _BY_HAND) if rewritten is None else (rewritten, None)
 
     if ext in _SHELL_EXTS:
         return _rewrite_shell(content, secret, env_var), None
 
     if ext in _CONFIG_EXTS:
-        content = _rewrite_config(content, secret, env_var, ext)
+        was_valid = _parses(content, ext)
+        original, content = content, _rewrite_config(content, secret, env_var, ext)
+        if was_valid and not _parses(content, ext):
+            return original, _BY_HAND
         if ext in (".yaml", ".yml") and _KUBERNETES_SECRET_RE.search(content):
             return content, f"kubectl does not expand ${{{env_var}}}; fill it in before you apply"
         if ext in _NO_EXPANSION_EXTS:

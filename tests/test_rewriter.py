@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import ast
+import json
 import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -399,6 +401,130 @@ class TestOtherLanguages:
         edit = PatchEdit("SEC-001", "T", 'os.Getenv("T")')
         result = _rewrite(tmp_path, "a.go", f'k := "{TOKEN}"', [edit])
         assert result == 'k := os.Getenv("T")'
+
+
+class TestConfigQuotes:
+    """Only the value changes, so a file that parsed before still parses."""
+
+    @pytest.mark.parametrize(
+        ("name", "source", "expected"),
+        [
+            ("a.json", f"""{{"c": "curl -H '{TOKEN}'"}}""", """{"c": "curl -H '${T}'"}"""),
+            ("a.json", f'{{"c": "say \\"{TOKEN}\\""}}', '{"c": "say \\"${T}\\""}'),
+            ("a.json", f'{{"c": "{TOKEN}"}}', '{"c": "${T}"}'),
+            ("a.toml", f"""c = "curl -H '{TOKEN}'"\n""", """c = "curl -H '${T}'"\n"""),
+            ("a.toml", f"c = '{TOKEN}'\n", "c = '${T}'\n"),
+            ("a.yml", f"""c: "curl -H '{TOKEN}'"\n""", """c: "curl -H '${T}'"\n"""),
+            ("a.yml", f"c: '{TOKEN}'\n", "c: '${T}'\n"),
+            ("a.yml", f'c: "Auth: {TOKEN} x"\n', 'c: "Auth: ${T} x"\n'),
+            ("a.yml", f"c: Auth - {TOKEN}\n", "c: Auth - ${T}\n"),
+            ("a.yml", f"c: {TOKEN} # note\n", 'c: "${T}" # note\n'),
+            ("a.yml", f"l:\n  - {TOKEN}\n  - k: {TOKEN}\n", 'l:\n  - "${T}"\n  - k: "${T}"\n'),
+            ("a.yml", f"run: |\n  auth: {TOKEN}\n\n  - {TOKEN}\nk: {TOKEN}\n",
+             'run: |\n  auth: ${T}\n\n  - ${T}\nk: "${T}"\n'),
+            (".env", f"""A="{TOKEN}"\nexport B='{TOKEN}' # c\n""", "A=${T}\nexport B=${T} # c\n"),
+            (".env", f"""A="curl -H '{TOKEN}'"\n""", """A="curl -H '${T}'"\n"""),
+            (".env", f"""A={{"k":"{TOKEN}"}}\n""", """A={"k":"${T}"}\n"""),
+        ],
+    )
+    def test_exact(self, tmp_path: Path, name: str, source: str, expected: str) -> None:
+        assert _rewrite(tmp_path, name, source) == expected
+        for valid in (source, expected):
+            if name == "a.json":
+                json.loads(valid)
+            elif name == "a.toml":
+                tomllib.loads(valid)
+
+
+def _refused(tmp_path: Path, name: str, source: str, value: str = TOKEN) -> None:
+    """The file is left as it is, with a warning."""
+    path = tmp_path / name
+    path.write_text(source)
+    warnings: list[str] = []
+    finding = _make_finding("SEC-001", "github", str(path), value)
+    assert apply_edits(str(path), [finding], [], {"SEC-001": "T"}, warnings.append) == source
+    assert len(warnings) == 1 and "could not be rewritten safely" in warnings[0]
+
+
+class TestLeftUnchanged:
+    @pytest.mark.parametrize(
+        ("name", "source"),
+        [("a.json", '{"pin": 48151623, "x": 1}'), ("a.toml", "pin = 48151623\n")],
+    )
+    def test_config_that_would_no_longer_parse(
+        self, tmp_path: Path, name: str, source: str
+    ) -> None:
+        _refused(tmp_path, name, source, "48151623")
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            f"x = `Bearer ${{prod ? '{TOKEN}' : dev}}`;\n",
+            f'x = `a ${{f({{k: "{TOKEN}"}})}} b`;\n',
+            f"x = `a ${{b ? `Bearer {TOKEN}` : ''}}`;\n",
+            f"x = `a ${{`b` + '{TOKEN}'}}`;\n",
+            # The plain string could be rewritten, but half a rewrite helps nobody.
+            f"y = '{TOKEN}';\nx = `${{'{TOKEN}'}}`;\n",
+        ],
+    )
+    def test_string_inside_a_template_expression(self, tmp_path: Path, source: str) -> None:
+        _refused(tmp_path, "a.js", source)
+
+    def test_unclear_jsx(self, tmp_path: Path) -> None:
+        _refused(tmp_path, "a.tsx", f'x = <List<Item> apiKey="{TOKEN}" />;\n')
+
+
+class TestJavaScriptContext:
+    @pytest.mark.parametrize(
+        ("source", "expected"),
+        [
+            (f"x = `${{a}} {TOKEN} ${{b}}`;", "x = `${a} ${process.env.T} ${b}`;"),
+            (f"x = `${{'}}'}} {TOKEN}`;", "x = `${'}'} ${process.env.T}`;"),
+            (f"x = `${{a}}`; y = {{k: '{TOKEN}'}};", "x = `${a}`; y = {k: process.env.T};"),
+            (f"x = `${{`b`}}`; y = '{TOKEN}';", "x = `${`b`}`; y = process.env.T;"),
+            (f"// it's `${{\ny = '{TOKEN}';", "// it's `${\ny = process.env.T;"),
+        ],
+    )
+    def test_outside_a_template_expression(
+        self, tmp_path: Path, source: str, expected: str
+    ) -> None:
+        assert _rewrite(tmp_path, "a.js", source) == expected
+
+    @pytest.mark.parametrize("name", ["a.jsx", "a.tsx", "a.js"])
+    @pytest.mark.parametrize(
+        "before",
+        [
+            "<Map ",
+            "<Map onLoad={() => go()} ",
+            "return (\n  <Map\n    style={{ a: 1 }}\n    b='}'\n    ",
+            "<Map.Inner {...props} on aria-label=\"it's > {\" {/* } */} ",
+            '<Map t={"}"} ',
+            "if (a) { b() }\nx = <Map render={() => <p a={1}>{b}</p>} ",
+        ],
+    )
+    def test_jsx_attribute(self, tmp_path: Path, name: str, before: str) -> None:
+        result = _rewrite(tmp_path, name, f'{before}apiKey="{TOKEN}" />')
+        assert result == f"{before}apiKey={{process.env.T}} />"
+
+    @pytest.mark.parametrize("name", ["a.jsx", "a.tsx", "a.js", "a.ts"])
+    @pytest.mark.parametrize(
+        "before",
+        [
+            "",
+            "const ",
+            "window.",
+            "if (i < n) { go() }\n",
+            "function f() { return 1 }\nlet ",
+            "// a <b\n",
+            'import a from "b"\n',
+            "f(<Map a={1} />);\n",
+            "x = <Map a={1} />;\nvar ",
+        ],
+    )
+    def test_assignment_is_not_an_attribute(self, tmp_path: Path, name: str, before: str) -> None:
+        for equals in ("=", " = "):
+            result = _rewrite(tmp_path, name, f'{before}k{equals}"{TOKEN}"')
+            assert result == f"{before}k{equals}process.env.T"
 
 
 class TestSnippetValidation:
