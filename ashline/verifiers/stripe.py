@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import httpx
 
-from ashline.verifiers.base import BaseVerifier, _register, classify
+from ashline.verifiers.base import BaseVerifier, _register, classify, error_code
 
 
 @_register
@@ -18,4 +18,9 @@ class StripeVerifier(BaseVerifier):
             "https://api.stripe.com/v1/balance",
             headers={"Authorization": f"Bearer {key}"},
         )
-        return classify(resp)
+        status, code = classify(resp)
+        # Paystack and Clerk keys also start with sk_live_. Stripe answers 401 for those too,
+        # but only a key it issued itself can have expired.
+        if status == "revoked" and error_code(resp) != "api_key_expired":
+            return ("unknown", code)
+        return (status, code)

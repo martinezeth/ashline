@@ -76,6 +76,17 @@ def classify(resp: httpx.Response) -> tuple[str, int | None]:
     return (status, resp.status_code)
 
 
+def error_code(resp: httpx.Response) -> str | None:
+    """The code in a reply shaped like {"error": {"code": "..."}}."""
+    try:
+        data = resp.json()
+    except ValueError:
+        return None
+    error = data.get("error") if isinstance(data, dict) else None
+    code = error.get("code") if isinstance(error, dict) else None
+    return code if isinstance(code, str) else None
+
+
 _REGISTRY: dict[str, type[BaseVerifier]] = {}
 
 

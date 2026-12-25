@@ -422,15 +422,18 @@ class TestAwsAttribution:
         entry = self._entry(1, self.SECRET, f'aws_secret_access_key = "{self.SECRET}"')
         assert parse_gitleaks_json([entry])[0].provider == "aws"
 
-    def test_unlabelled_secret_near_key_id(self) -> None:
+    @pytest.mark.parametrize(
+        ("name", "provider"),
+        [("secret", "generic"), ("webhook_token", "generic"), ("secretAccessKey", "aws"),
+         ("SECRET_ACCESS_KEY", "aws"), ("secret-access-key", "aws"), ("awsSecret", "aws")],
+    )
+    def test_only_its_name_makes_a_secret_an_aws_one(self, name: str, provider: str) -> None:
+        # Another service's key can also have 40 characters and sit next to an access key ID.
         entries = [
             self._entry(1, fakes.aws_key_id(), "", "aws-access-token"),
-            self._entry(2, self.SECRET, f'secret = "{self.SECRET}"'),
-            self._entry(3, "a1" * 20, 'commit_secret = "..."'),
-            self._entry(90, self.SECRET, f'secret = "{self.SECRET}"'),
+            self._entry(2, self.SECRET, f'{name} = "{self.SECRET}"'),
         ]
-        providers = [f.provider for f in parse_gitleaks_json(entries)]
-        assert providers == ["aws", "aws", "generic", "generic"]
+        assert [f.provider for f in parse_gitleaks_json(entries)] == ["aws", provider]
 
     def test_key_id_and_secret_get_their_own_env_vars(self) -> None:
         entries = [

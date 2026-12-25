@@ -154,6 +154,11 @@ def _make_git_repo(tmp_path: Path) -> Path:
         capture_output=True,
         check=True,
     )
+    subprocess.run(
+        ["git", "-C", str(repo), "remote", "add", "origin", "https://github.com/acme/demo.git"],
+        capture_output=True,
+        check=True,
+    )
     return repo
 
 

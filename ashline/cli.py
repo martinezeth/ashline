@@ -284,6 +284,11 @@ def _print_check(finding: Finding, result: VerifyResult | None) -> None:
     )
     if status == "unknown" and result.old_http_code == 403:
         console.print(f"    [yellow]{UNKNOWN_NOTE}[/yellow]")
+    elif status == "unknown" and result.old_http_code == 401:
+        console.print(
+            "    [yellow]The provider refused the key, but it can refuse a working key the same "
+            "way, so this does not prove it is revoked.[/yellow]"
+        )
 
 
 @app.command(epilog=_VERIFY_EXIT_CODES)

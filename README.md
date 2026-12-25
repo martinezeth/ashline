@@ -97,18 +97,18 @@ The Deterministic Check sends each old key to its matched provider in a read-onl
 
 | Provider | Request | Revoked | Live |
 |----------|---------|---------|------|
-| GitHub | `GET /user` | 401 | 200 |
-| Stripe | `GET /v1/balance` | 401 | 200 |
-| OpenAI | `GET /v1/models` | 401 | 200 |
+| GitHub | `GET /user` | 401, if the repository's `origin` is on github.com | 200 |
+| Stripe | `GET /v1/balance` | 401 with `api_key_expired` | 200 |
+| OpenAI | `GET /v1/models` | 401 with `invalid_api_key` | 200 |
 | Anthropic | `GET /v1/models` | 401 | 200 |
-| AWS IAM | `sts:GetCallerIdentity` | 403 with `InvalidClientTokenId` | 200 |
-| Slack | `POST auth.test` | `ok:false` with `invalid_auth`, `token_revoked`, `token_expired` or `account_inactive` | `ok:true` |
+| AWS IAM | `sts:GetCallerIdentity` | 403 with `InvalidClientTokenId`, from the standard, GovCloud, China and European Sovereign Cloud addresses alike | 200 from any of them |
+| Slack | `POST auth.test` | `ok:false` with `token_revoked`, `token_expired` or `account_inactive` | `ok:true` |
 
-- **401 or a provider-specific invalid-token reply** means revoked.
+- **Revoked** is recorded only for the replies in the table. Any other refusal is one that a working key can get too, for example from an IP address that is not allowed.
 - **HTTP 403 does not prove revocation.** A live key that lacks a permission or scope also gets 403. Apart from the AWS reply above, 403 is recorded as `unknown`.
 - **Everything else is `unknown`**: rate limits, server errors, timeouts. Unknown is never counted as revoked.
 
-Some keys cannot be judged and stay `unknown`: AWS keys found without their other half, temporary `ASIA` keys, Slack webhooks and app tokens, Stripe publishable keys, Anthropic admin and OAuth tokens, and `sk-` keys not recognisably issued by OpenAI. Providers outside this table have no check.
+Some keys cannot be judged and stay `unknown`: GitHub tokens in a repository hosted elsewhere or without an `origin` (they may belong to a company's own GitHub server), keys of other services that start with `sk_live_`, AWS keys without a clear other half in the same file and commit, temporary `ASIA` keys, Slack webhooks and app tokens, Stripe publishable keys, Anthropic admin and OAuth tokens, and `sk-` keys not recognisably issued by OpenAI. Providers outside this table have no check.
 
 An old key that still works is reported as an **Unrevoked Key** (**Old Key Still Live**).
 

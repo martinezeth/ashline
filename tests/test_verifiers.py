@@ -27,17 +27,26 @@ def _mock_client(responses: list[httpx.Response]) -> httpx.Client:
 
 AWS_KEY = f"{fakes.aws_key_id()}:{fakes.aws_secret()}"
 
-# provider -> (old key, new key, reply for a dead key, its HTTP status)
+OPENAI_DEAD = {"error": {"code": "invalid_api_key", "message": "Incorrect API key provided"}}
+STRIPE_DEAD = {"error": {"code": "api_key_expired", "type": "invalid_request_error"}}
+AWS_HOSTS = (
+    "sts.amazonaws.com",
+    "sts.us-gov-west-1.amazonaws.com",
+    "sts.cn-north-1.amazonaws.com.cn",
+    "sts.eusc-de-east-1.amazonaws.eu",
+)
+
+# provider -> (old key, new key, reply for a dead key)
 _CASES = {
     "github": ("old_token", "new_token", {"status_code": 401}),
     "aws": (AWS_KEY, AWS_KEY, {"status_code": 403, "text": "<Code>InvalidClientTokenId</Code>"}),
-    "stripe": ("sk_old", "sk_new", {"status_code": 401}),
-    "openai": ("sk-proj-old", "sk-proj-new", {"status_code": 401}),
+    "stripe": ("sk_old", "sk_new", {"status_code": 401, "json": STRIPE_DEAD}),
+    "openai": ("sk-proj-old", "sk-proj-new", {"status_code": 401, "json": OPENAI_DEAD}),
     "anthropic": ("sk-ant-old", "sk-ant-new", {"status_code": 401}),
     "slack": (
         "xoxb-old",
         "xoxb-new",
-        {"status_code": 200, "json": {"ok": False, "error": "invalid_auth"}},
+        {"status_code": 200, "json": {"ok": False, "error": "token_revoked"}},
     ),
 }
 
@@ -54,8 +63,9 @@ def _verify(
 @pytest.mark.parametrize("provider", _CASES)
 def test_revoked_and_new_live(provider: str) -> None:
     _, new_key, dead = _CASES[provider]
-    replies = httpx.Response(**dead), httpx.Response(200, json={"ok": True})
-    result = _verify(provider, *replies, new_key=new_key)
+    # AWS asks one address per separate cloud before it calls a key dead.
+    refusals = [httpx.Response(**dead) for _ in (AWS_HOSTS if provider == "aws" else (1,))]
+    result = _verify(provider, *refusals, httpx.Response(200, json={"ok": True}), new_key=new_key)
     assert (result.old_key_status, result.old_http_code) == ("revoked", dead["status_code"])
     assert (result.new_key_status, result.new_http_code) == ("live", 200)
     assert result.agent_claim_verified is True
@@ -174,10 +184,11 @@ def test_revoked_old_no_new_key_verified() -> None:
 def test_unjudgeable_credentials_are_unknown(provider: str, key: str) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         if "slack" in request.url.host:
-            return httpx.Response(200, json={"ok": False, "error": "invalid_auth"})
+            return httpx.Response(200, json={"ok": False, "error": "token_revoked"})
         if "amazonaws" in request.url.host:
             return httpx.Response(403, text="InvalidClientTokenId")
-        return httpx.Response(401)
+        dead = STRIPE_DEAD if "stripe" in request.url.host else OPENAI_DEAD
+        return httpx.Response(401, json=dead)
 
     verifier = get_verifier(provider)
     assert verifier is not None
@@ -200,3 +211,76 @@ def test_non_json_reply_is_unknown() -> None:
     verifier = get_verifier("slack")
     assert verifier is not None
     assert verifier.verify("xoxb-old", http_client=client).old_key_status == "unknown"
+
+
+# ---------------------------------------------------------------------------
+# A refusal that a working key can also get is never reported as revoked
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("provider", "reply"),
+    [
+        # A working key used from an address that is not allowed, or outside an organization.
+        ("openai", {"status_code": 401, "json": {"error": {"code": "ip_not_authorized"}}}),
+        ("openai", {"status_code": 401, "json": {"error": {"code": None}}}),
+        # Paystack and Clerk keys also start with sk_live_, and Stripe does not know them.
+        ("stripe", {"status_code": 401, "json": {"error": {"type": "invalid_request_error"}}}),
+        ("slack", {"status_code": 200, "json": {"ok": False, "error": "invalid_auth"}}),
+        *[
+            (provider, {"status_code": 401, **body})
+            for provider in ("openai", "stripe")
+            for body in ({}, {"text": "<html>"}, {"json": []}, {"json": {"error": "x"}})
+        ],
+    ],
+)
+def test_ambiguous_refusal_is_unknown(provider: str, reply: dict) -> None:
+    result = _verify(provider, httpx.Response(**reply))
+    assert (result.old_key_status, result.old_http_code) == ("unknown", reply["status_code"])
+    assert result.agent_claim_verified is False
+
+
+_DEAD_AWS = httpx.Response(403, text="<Code>InvalidClientTokenId</Code>")
+
+
+def _verify_aws(replies: dict[str, httpx.Response | None]) -> tuple[str, dict[str, str]]:
+    """The status, and the Authorization header each host got. None means no connection."""
+    asked: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["host"] == request.url.host
+        asked[request.url.host] = request.headers["authorization"]
+        reply = replies.get(request.url.host, _DEAD_AWS)
+        if reply is None:
+            raise httpx.ConnectError("no route")
+        return reply
+
+    verifier = get_verifier("aws")
+    assert verifier is not None
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    return verifier.verify(AWS_KEY, http_client=client).old_key_status, asked
+
+
+def test_aws_dead_in_every_cloud_is_revoked() -> None:
+    status, asked = _verify_aws({})
+    assert status == "revoked"
+    assert tuple(asked) == AWS_HOSTS
+    regions = [header.split("/")[2] for header in asked.values()]
+    assert regions == ["us-east-1", "us-gov-west-1", "cn-north-1", "eusc-de-east-1"]
+
+
+@pytest.mark.parametrize("host", AWS_HOSTS[1:])
+def test_aws_other_clouds_decide(host: str) -> None:
+    assert _verify_aws({host: httpx.Response(200)})[0] == "live"
+    assert _verify_aws({host: httpx.Response(403, text="AccessDenied")})[0] == "unknown"
+    assert _verify_aws({host: httpx.Response(500)})[0] == "unknown"
+    assert _verify_aws({host: None})[0] == "unknown"
+
+
+def test_aws_live_wins_over_an_unreachable_cloud() -> None:
+    assert _verify_aws({AWS_HOSTS[1]: None, AWS_HOSTS[3]: httpx.Response(200)})[0] == "live"
+
+
+def test_aws_other_clouds_are_asked_only_about_unknown_ids() -> None:
+    status, asked = _verify_aws({AWS_HOSTS[0]: httpx.Response(200)})
+    assert (status, list(asked)) == ("live", [AWS_HOSTS[0]])

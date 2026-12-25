@@ -7,8 +7,10 @@ import os
 import re
 import subprocess
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -72,6 +74,15 @@ def origin_url(path: str) -> str:
     except OSError:
         return ""
     return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def on_github(url: str) -> bool:
+    """Whether a remote is on github.com. Host aliases from an SSH config count too."""
+    if "://" in url:
+        host = urlsplit(url).hostname or ""
+    else:
+        host = url.split(":", 1)[0].rsplit("@", 1)[-1] if ":" in url else ""
+    return re.fullmatch(r"(www\.|ssh\.)?github\.com(-[\w.-]+)?", host.lower()) is not None
 
 
 def get_repo_name(path: str) -> str:
@@ -193,32 +204,42 @@ def store_in_vault(vault: VaultAdapter, env_var: str, value: str) -> None:
 def find_aws_pair(findings: list[Finding], target: Finding) -> tuple[Finding, Finding] | None:
     """Return (access key ID, secret) for target, or None if the match is ambiguous.
 
-    Pairs by proximity within a file. Across files, only a sole candidate is accepted:
-    a wrong pairing could report a live key as revoked.
+    Both must come from the same file and commit, and each must be the other's single closest
+    candidate: a wrong pairing could report a live key as revoked.
     """
-    target_is_id = is_aws_access_key_id(target._raw_value)
-    others = [
-        f
-        for f in findings
-        if f.provider == "aws" and is_aws_access_key_id(f._raw_value) != target_is_id
-    ]
-    same_file = [f for f in others if f.file_path == target.file_path]
-    if same_file:
-        # On a tie, prefer the usual order: the ID comes before its secret.
-        partner = min(
-            same_file,
-            key=lambda f: (abs(f.line - target.line), (f.line < target.line) == target_is_id),
-        )
-    else:
-        same_kind = {
-            f._raw_value
+
+    def closest(finding: Finding) -> Finding | None:
+        is_id = is_aws_access_key_id(finding._raw_value)
+        others = [
+            f
             for f in findings
-            if f.provider == "aws" and is_aws_access_key_id(f._raw_value) == target_is_id
-        }
-        if len({f._raw_value for f in others}) != 1 or len(same_kind) != 1:
-            return None
-        partner = others[0]
-    return (target, partner) if target_is_id else (partner, target)
+            if f.provider == "aws"
+            and is_aws_access_key_id(f._raw_value) != is_id
+            and (f.file_path, f.commit) == (finding.file_path, finding.commit)
+        ]
+        distance = min((abs(f.line - finding.line) for f in others), default=0)
+        nearest = {f._raw_value: f for f in others if abs(f.line - finding.line) == distance}
+        return next(iter(nearest.values())) if len(nearest) == 1 else None
+
+    partner = closest(target)
+    back = closest(partner) if partner else None
+    if partner is None or back is None or back._raw_value != target._raw_value:
+        return None
+    return (target, partner) if is_aws_access_key_id(target._raw_value) else (partner, target)
+
+
+def _without_github_verdict(result: VerifyResult) -> VerifyResult:
+    """github.com also refuses live tokens of a company's own GitHub server."""
+
+    def status(value: str) -> str:
+        return "unknown" if value == "revoked" else value
+
+    return replace(
+        result,
+        old_key_status=status(result.old_key_status),
+        new_key_status=status(result.new_key_status),
+        agent_claim_verified=False,
+    )
 
 
 def _tracked_files(root: Path) -> list[str]:
@@ -397,6 +418,7 @@ class Sweep:
         keys just before they are checked; callers must not output them.
         """
         results: dict[str, VerifyResult] = {}
+        github_repo = on_github(origin_url(self.scan.path))
         for f in self.findings:
             verifier_cls = get_verifier(f.provider)
             if verifier_cls is None:
@@ -418,10 +440,11 @@ class Sweep:
             if new_key == old_key:
                 new_key = None
             on_key(f, old_key, new_key)
-            results[f.handle] = verifier_cls.verify(
-                old_key, new_key=new_key, http_client=http_client
-            )
-            on_result(f, results[f.handle])
+            result = verifier_cls.verify(old_key, new_key=new_key, http_client=http_client)
+            if f.provider == "github" and not github_repo:
+                result = _without_github_verdict(result)
+            results[f.handle] = result
+            on_result(f, result)
         return results
 
     def write_receipt(

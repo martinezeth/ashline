@@ -209,9 +209,9 @@ function renderChecks() {
         <thead><tr><th scope="col">Leaked key</th><th scope="col">Old key</th><th scope="col">New key</th><th scope="col">Result</th><th scope="col">Revocation console</th></tr></thead><tbody>${rows}</tbody></table></div>
       <div class="box"><div class="b-h"><h2>Requests made</h2><span class="t3">Every call from the latest check</span></div><div class="log" tabindex="0" aria-label="Requests made">${log || '<p class="none">No requests yet.</p>'}</div></div>
       <div class="box"><div class="b-h"><h2>How the result is decided</h2></div><dl class="rules">
-        <div><dt class="pass">Old key: 401</dt><dd>Revoked. AWS and Slack use their own invalid-key replies instead: 403 InvalidClientTokenId, and ok:false with a dead-token error.</dd></div>
+        <div><dt class="pass">Old key: a clear refusal</dt><dd>Revoked. Anthropic and GitHub: 401. OpenAI: 401 with invalid_api_key. Stripe: 401 with api_key_expired. AWS: 403 InvalidClientTokenId from every AWS cloud. Slack: ok:false with a dead-token error.</dd></div>
         <div><dt class="fail">Old key: 200 (Slack: ok:true)</dt><dd>Still live. Anyone holding the leak can use it.</dd></div>
-        <div><dt class="wait">Any other 403</dt><dd>Unknown. The key may only lack a permission or scope, so this does not prove revocation.</dd></div>
+        <div><dt class="wait">Any other 401 or 403</dt><dd>Unknown. The key may only lack a permission, or belong to another service or server, so this does not prove revocation.</dd></div>
         <div><dt class="wait">Anything else</dt><dd>Unknown. Rate limits, server errors and no answer are never counted as revoked.</dd></div></dl></div>
     </div>`;
 }

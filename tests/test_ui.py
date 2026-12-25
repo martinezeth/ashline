@@ -32,6 +32,7 @@ UNDETECTED = "plain-words-nobody-flags"
 SECRETS = (GH, STRIPE, GH_NEW, MODEL_KEY, UNDETECTED)
 GITHUB_API = "https://api.github.com/user"
 STRIPE_API = "https://api.stripe.com/v1/balance"
+STRIPE_DEAD = httpx.Response(401, json={"error": {"code": "api_key_expired"}})
 LLM_URL = "https://api.openai.com/v1/chat/completions"
 
 
@@ -325,7 +326,7 @@ class TestFlow:
 
         with respx.mock:
             respx.get(GITHUB_API).mock(side_effect=github)
-            respx.get(STRIPE_API).mock(return_value=httpx.Response(401))
+            respx.get(STRIPE_API).mock(return_value=STRIPE_DEAD)
             assert request(server, "POST", "/api/check").json["gate"] == "pass"
         assert request(server, "POST", "/api/scan").json["summary"]["in_working_tree"] == 0
 
@@ -463,7 +464,7 @@ class TestTrackedVaultFile:
         assert request(server, "GET", "/api/state").json["vault_file_tracked"] is True
         with respx.mock:
             respx.get(GITHUB_API).mock(return_value=httpx.Response(401))
-            respx.get(STRIPE_API).mock(return_value=httpx.Response(401))
+            respx.get(STRIPE_API).mock(return_value=STRIPE_DEAD)
             assert request(server, "POST", "/api/check").status == 200
         assert (repo / ".env").read_text() == "PORT=8080\n"
 
@@ -521,7 +522,7 @@ class TestStandalone:
         assert applied.status == 200 and GH not in (repo / "app.py").read_text()
         with respx.mock:
             respx.get(GITHUB_API).mock(return_value=httpx.Response(401))
-            respx.get(STRIPE_API).mock(return_value=httpx.Response(401))
+            respx.get(STRIPE_API).mock(return_value=STRIPE_DEAD)
             assert request(server, "POST", "/api/check").json["gate"] == "pass"
         assert request(server, "GET", "/api/receipt").json["signature"] == "valid"
         # Copy prompt and the draft link need no t3 either.

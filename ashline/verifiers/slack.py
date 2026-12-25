@@ -4,9 +4,8 @@ import httpx
 
 from ashline.verifiers.base import BaseVerifier, _register
 
-_DEAD_TOKEN_ERRORS = frozenset(
-    {"invalid_auth", "token_revoked", "token_expired", "account_inactive"}
-)
+# Not invalid_auth: a live token gets that too, from an IP address that is not allowed.
+_DEAD_TOKEN_ERRORS = frozenset({"token_revoked", "token_expired", "account_inactive"})
 
 
 @_register

@@ -112,9 +112,7 @@ DEFAULT_ENV_VARS: dict[str, str] = {
 }
 
 _AWS_SECRET_RE = re.compile(r"[A-Za-z0-9/+]{40}")
-_HEX_RE = re.compile(r"[0-9a-fA-F]+")
-# An unlabelled AWS secret key is recognised this many lines from an access key ID.
-_AWS_PAIR_LINES = 5
+_AWS_NAME_RE = re.compile(r"aws|secret[_-]?access[_-]?key", re.IGNORECASE)
 # For these rules gitleaks' Secret is a fragment and Match is the whole secret.
 _WHOLE_MATCH_RULES = frozenset({"microsoft-teams-webhook", "jwt-base64"})
 # "key: value", where a block scalar puts the value on the next line.
@@ -198,19 +196,16 @@ def _derive_provider(rule_id: str, secret: str = "") -> str:
 
 
 def _label_aws_secrets(findings: list[Finding], matches: list[str]) -> None:
-    """gitleaks reports AWS secret keys under its generic rule; attribute them to AWS."""
-    key_ids = [f for f in findings if f.provider == "aws" and is_aws_access_key_id(f._raw_value)]
+    """gitleaks reports AWS secret keys under its generic rule; attribute them to AWS.
+
+    Only the name in the matched text counts. Another service's key can look the same and sit
+    next to an AWS access key ID.
+    """
     for finding, match in zip(findings, matches):
         value = finding._raw_value
         if finding.provider != "generic" or not _AWS_SECRET_RE.fullmatch(value):
             continue
-        near_key_id = any(
-            k.file_path == finding.file_path and abs(k.line - finding.line) <= _AWS_PAIR_LINES
-            for k in key_ids
-        )
-        if "aws" in match.replace(value, "").lower() or (
-            near_key_id and not _HEX_RE.fullmatch(value)
-        ):
+        if _AWS_NAME_RE.search(match.replace(value, "")):
             finding.provider = "aws"
 
 

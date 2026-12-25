@@ -54,6 +54,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     _git(path, "init")
     _git(path, "config", "user.email", "t@example.com")
     _git(path, "config", "user.name", "T")
+    _git(path, "remote", "add", "origin", "https://github.com/acme/demo.git")
     return path
 
 
@@ -387,7 +388,7 @@ class TestSweep:
         )
         _commit(repo)
         with respx.mock:
-            sts = respx.post("https://sts.amazonaws.com/").mock(
+            sts = respx.post(url__regex=r"https://sts\..*amazonaws\.").mock(
                 return_value=httpx.Response(403, text="InvalidClientTokenId")
             )
             result = _sweep(repo, "--no-llm")
@@ -398,6 +399,36 @@ class TestSweep:
             ("AWS_ACCESS_KEY_ID", "revoked"),
             ("AWS_SECRET_ACCESS_KEY", "revoked"),
         ]
+
+    @pytest.mark.parametrize("url", ["https://github.example.org/acme/demo.git", None])
+    def test_github_refusal_proves_nothing_for_another_server(
+        self, repo: Path, url: str | None
+    ) -> None:
+        _git(repo, "remote", *(["set-url", "origin", url] if url else ["remove", "origin"]))
+        (repo / "a.py").write_text(f'k = "{GH}"\n')
+        _commit(repo)
+        assert _sweep(repo, "--no-verify").exit_code == 0
+        env = repo / ".env"
+        env.write_text(env.read_text().replace(GH, GH2))
+        with respx.mock:
+            respx.get(GITHUB_API).mock(return_value=httpx.Response(401))
+            result = _sweep(repo, "--no-llm")
+        assert result.exit_code == 0 and "Not proven revoked: SEC-001" in result.output
+        finding = _receipt(repo)["findings"][0]
+        assert (finding["old_key_status"], finding["old_http_code"]) == ("unknown", 401)
+        assert (finding["new_key_status"], finding["new_http_code"]) == ("unknown", 401)
+        assert finding["agent_claim_verified"] is False
+        with respx.mock:
+            respx.get(GITHUB_API).mock(return_value=httpx.Response(200))
+            assert _sweep(repo, "--no-llm").exit_code == 1
+
+    def test_unrelated_secret_next_to_a_dead_aws_key(self, repo: Path) -> None:
+        (repo / "a.py").write_text(f'key = "{AKID}"\nother_secret = "{AWS_SECRET}"\n')
+        _commit(repo)
+        with respx.mock:
+            result = _sweep(repo, "--no-llm")
+        assert result.exit_code == 0, result.output
+        assert [f["old_key_status"] for f in _receipt(repo)["findings"]] == ["unknown"] * 2
 
     def test_lone_aws_key_id_is_unknown(self, repo: Path) -> None:
         (repo / "a.py").write_text(f'key = "{AKID}"\n')
@@ -793,7 +824,7 @@ def test_tracebacks_never_show_locals() -> None:
     ],
 )
 def test_repo_name_never_contains_credentials(repo: Path, url: str, expected: str) -> None:
-    _git(repo, "remote", "add", "origin", url)
+    _git(repo, "remote", "set-url", "origin", url)
     assert get_repo_name(str(repo)) == expected
 
 
