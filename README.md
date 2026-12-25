@@ -80,9 +80,9 @@ flowchart LR
   G --> H[PR Gate]
 ```
 
-- **Scan.** gitleaks reads the repository's commits. Uncommitted changes are not scanned, except staged ones with `scan --staged`.
+- **Scan.** gitleaks reads all of the repository's commits, with the `.gitleaks.toml` in its root if there is one, even when you pass a subfolder. Uncommitted changes are not scanned, except staged ones with `scan --staged`.
 - **Store.** Each old value goes into the vault and is read back before any code changes. Existing entries are never overwritten: a numbered name such as `GITHUB_TOKEN_2` is used instead.
-- **Rewrite.** Each hardcoded value becomes an environment variable lookup in the file's language. A model's suggestion is used only if it is a plain lookup. JSON, TOML and unrecognised files get a `${VAR}` placeholder and a warning, because most loaders do not expand it.
+- **Rewrite.** Each hardcoded value becomes an environment variable lookup in the file's language. A model's suggestion is used only if it is a plain lookup. JSON, TOML, Kubernetes Secrets and unrecognised files get a `${VAR}` placeholder and a warning, because most loaders do not expand it.
 - **Rotate.** Ashline prints the provider's console link and waits. Skip the pause with `--yes`. Put the new key in the vault to have it checked too.
 - **Check and sign.** Results go into `.ashline/receipt.json` and `.ashline/receipt.md`.
 

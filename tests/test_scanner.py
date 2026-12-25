@@ -211,6 +211,11 @@ class TestProviderFromPrefix:
         findings = parse_gitleaks_json(entries, salt=SALT)
         assert findings[0].provider == "aws"
 
+    @pytest.mark.parametrize("rule", ["gitlab-pat", "gitlab-ptt", "gitlab-rrt"])
+    def test_gitlab_rules(self, rule: str) -> None:
+        entry = {"RuleID": rule, "File": "a.py", "StartLine": 1, "Secret": "value"}
+        assert parse_gitleaks_json([entry], salt=SALT)[0].provider == "gitlab"
+
     def test_stripe_rule_id_maps(self) -> None:
         entries = [{"RuleID": "stripe-access-token", "File": "a.py", "StartLine": 1,
                      "Secret": "sk_live_xyz"}]
@@ -241,6 +246,62 @@ class TestStableHandleOrdering:
         assert findings[2].handle == "SEC-003"
         assert findings[2].file_path == "z.py"
         assert findings[2].line == 5
+
+
+    def test_handles_do_not_depend_on_report_order(self) -> None:
+        # Two leaks on one line, and one line that held different leaks in different commits.
+        entries = [
+            {"RuleID": rule, "File": "a.py", "StartLine": 1, "StartColumn": column,
+             "Commit": commit, "Secret": secret}
+            for rule, column, commit, secret in (
+                ("r1", 1, "c1", "s1"), ("r1", 9, "c1", "s2"), ("r1", 1, "c2", "s3"),
+                ("r2", 1, "c2", "s3"), ("r1", 1, "c2", "s4"),
+            )
+        ]
+        expected = [f._raw_value for f in parse_gitleaks_json(entries, salt=SALT)]
+        for rotation in range(len(entries)):
+            shuffled = entries[rotation:] + entries[:rotation]
+            for order in (shuffled, shuffled[::-1]):
+                found = [f._raw_value for f in parse_gitleaks_json(order, salt=SALT)]
+                assert found == expected
+
+    def test_commit_is_kept_but_not_public(self) -> None:
+        entry = {"RuleID": "r", "File": "a.py", "StartLine": 1, "Commit": "abc", "Secret": "s"}
+        finding = parse_gitleaks_json([entry], salt=SALT)[0]
+        assert finding.commit == "abc"
+        assert "commit" not in finding.to_public_dict()
+
+
+class TestSecretValue:
+    """gitleaks' Secret field is not always the secret itself."""
+
+    @staticmethod
+    def _value(rule: str, secret: str, match: str = "") -> list[str]:
+        entry = {"RuleID": rule, "File": "a", "StartLine": 1, "Secret": secret, "Match": match}
+        return [f._raw_value for f in parse_gitleaks_json([entry], salt=SALT)]
+
+    @pytest.mark.parametrize("rule", ["microsoft-teams-webhook", "jwt-base64"])
+    def test_whole_match_for_rules_that_report_a_fragment(self, rule: str) -> None:
+        assert self._value(rule, "part", "whole part of it\r\n") == ["whole part of it"]
+
+    @pytest.mark.parametrize(
+        ("secret", "value"),
+        [('"user:pw"', "user:pw"), ("'user:pw'", "user:pw"), ("''x''", "'x'"),
+         ("\"x'", "\"x'"), ("x'", "x'"), ('"', '"')],
+    )
+    def test_one_pair_of_quotes_is_dropped(self, secret: str, value: str) -> None:
+        assert self._value("curl-auth-user", secret) == [value]
+
+    def test_nothing_between_the_quotes(self) -> None:
+        assert self._value("curl-auth-user", '""') == []
+
+    @pytest.mark.parametrize(
+        "secret",
+        ["pass.word: abc==", "password:abc==", 'password: "abc=="', "password: |\n    abc==",
+         "password: >-\n    abc=="],
+    )
+    def test_kubernetes_key_name_is_not_part_of_the_value(self, secret: str) -> None:
+        assert self._value("kubernetes-secret-yaml", secret) == ["abc=="]
 
 
 class TestEnvVarGeneration:

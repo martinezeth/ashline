@@ -18,7 +18,7 @@ def generate_fingerprint(salt: bytes, raw_value: str) -> str:
 
 
 class Finding:
-    __slots__ = ("handle", "provider", "file_path", "line", "fingerprint", "_raw_value")
+    __slots__ = ("handle", "provider", "file_path", "line", "fingerprint", "commit", "_raw_value")
 
     def __init__(
         self,
@@ -29,12 +29,14 @@ class Finding:
         line: int,
         fingerprint: str,
         raw_value: str,
+        commit: str = "",
     ) -> None:
         self.handle = handle
         self.provider = provider
         self.file_path = file_path
         self.line = line
         self.fingerprint = fingerprint
+        self.commit = commit
         self._raw_value = raw_value
 
     def __repr__(self) -> str:
@@ -62,8 +64,6 @@ RULE_ID_TO_PROVIDER: dict[str, str] = {
     "github-fine-grained-pat": "github",
     "github-oauth": "github",
     "github-app-token": "github",
-    "aws-access-key-id": "aws",
-    "aws-secret-access-key": "aws",
     "aws-access-token": "aws",
     "stripe-access-token": "stripe",
     "openai-api-key": "openai",
@@ -73,8 +73,8 @@ RULE_ID_TO_PROVIDER: dict[str, str] = {
     "slack-app-token": "slack",
     "slack-webhook-url": "slack",
     "gitlab-pat": "gitlab",
-    "gitlab-pipeline-trigger-token": "gitlab",
-    "gitlab-runner-registration-token": "gitlab",
+    "gitlab-ptt": "gitlab",
+    "gitlab-rrt": "gitlab",
     "generic-api-key": "generic",
 }
 
@@ -115,6 +115,18 @@ _AWS_SECRET_RE = re.compile(r"[A-Za-z0-9/+]{40}")
 _HEX_RE = re.compile(r"[0-9a-fA-F]+")
 # An unlabelled AWS secret key is recognised this many lines from an access key ID.
 _AWS_PAIR_LINES = 5
+# For these rules gitleaks' Secret is a fragment and Match is the whole secret.
+_WHOLE_MATCH_RULES = frozenset({"microsoft-teams-webhook", "jwt-base64"})
+# "key: value", where a block scalar puts the value on the next line.
+_YAML_ENTRY_RE = re.compile(r"[\w.-]+:\s*(?:[|>][-+]?\s+)?(.*)", re.DOTALL)
+# gitleaks parses the output of git log -p, so settings that change its format hide leaks.
+_PLAIN_GIT_OUTPUT = {
+    "color.ui": "never",
+    "color.diff": "never",
+    "diff.noprefix": "false",
+    "diff.mnemonicPrefix": "false",
+    "format.pretty": "medium",
+}
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 # Any code other than 0, 1 or 126, which gitleaks uses for its own purposes.
 _LEAKS_EXIT_CODE = 10
@@ -202,6 +214,20 @@ def _label_aws_secrets(findings: list[Finding], matches: list[str]) -> None:
             finding.provider = "aws"
 
 
+def _secret_value(entry: dict[str, Any]) -> str:
+    """The secret itself, without anything else that gitleaks' rule matched."""
+    rule = entry.get("RuleID", "")
+    secret: str = entry.get("Secret") or ""
+    match: str = entry.get("Match") or ""
+    if not secret or rule in _WHOLE_MATCH_RULES:
+        secret = match.strip() or secret
+    if rule == "kubernetes-secret-yaml" and (yaml_entry := _YAML_ENTRY_RE.fullmatch(secret)):
+        secret = yaml_entry.group(1).strip()
+    if len(secret) >= 2 and secret[0] == secret[-1] and secret[0] in "\"'":
+        secret = secret[1:-1]
+    return secret
+
+
 def parse_gitleaks_json(
     data: str | list[dict[str, Any]],
     salt: bytes | None = None,
@@ -214,12 +240,23 @@ def parse_gitleaks_json(
     if salt is None:
         salt = os.urandom(32)
 
-    sorted_entries = sorted(entries, key=lambda e: (e.get("File", ""), e.get("StartLine", 0)))
+    # Every field that can differ is in the key, so handles are the same on every run.
+    sorted_entries = sorted(
+        entries,
+        key=lambda e: (
+            e.get("File", ""),
+            e.get("StartLine", 0),
+            e.get("StartColumn", 0),
+            e.get("Commit", ""),
+            e.get("RuleID", ""),
+            e.get("Secret") or "",
+        ),
+    )
 
     findings: list[Finding] = []
     matches: list[str] = []
     for entry in sorted_entries:
-        raw_value: str = entry.get("Secret") or entry.get("Match") or ""
+        raw_value = _secret_value(entry)
         if not raw_value:
             continue
         matches.append(entry.get("Match") or "")
@@ -231,6 +268,7 @@ def parse_gitleaks_json(
                 line=entry.get("StartLine", 0),
                 fingerprint=generate_fingerprint(salt, raw_value),
                 raw_value=raw_value,
+                commit=entry.get("Commit", ""),
             )
         )
     _label_aws_secrets(findings, matches)
@@ -262,13 +300,33 @@ def _find_gitleaks() -> str:
     )
 
 
+def _gitleaks_env() -> dict[str, str]:
+    """The environment, with git settings that keep its output in the format gitleaks reads."""
+    env = dict(os.environ)
+    count = int(env.get("GIT_CONFIG_COUNT") or 0)
+    for i, (name, value) in enumerate(_PLAIN_GIT_OUTPUT.items(), start=count):
+        env[f"GIT_CONFIG_KEY_{i}"] = name
+        env[f"GIT_CONFIG_VALUE_{i}"] = value
+    env["GIT_CONFIG_COUNT"] = str(count + len(_PLAIN_GIT_OUTPUT))
+    return env
+
+
+def _head_has_content(root: Path) -> bool:
+    """Whether HEAD holds a file that is not empty."""
+    result = subprocess.run(
+        ["git", "-C", str(root), "grep", "-a", "-q", "-e", "", "HEAD"], capture_output=True
+    )
+    return result.returncode == 0
+
+
 def run_gitleaks(
     path: str,
     staged: bool = False,
     log_opts: str | None = None,
 ) -> list[Finding]:
     gitleaks_bin = _find_gitleaks()
-    git_root(path)
+    # Always the root: gitleaks looks for .gitleaks.toml only in the folder it is given.
+    root = git_root(path)
 
     with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as tmp:
         report_path = tmp.name
@@ -280,7 +338,7 @@ def run_gitleaks(
                 "protect",
                 "--staged",
                 "--source",
-                path,
+                str(root),
                 "--report-format",
                 "json",
                 "--report-path",
@@ -292,7 +350,7 @@ def run_gitleaks(
                 gitleaks_bin,
                 "detect",
                 "--source",
-                path,
+                str(root),
                 "--report-format",
                 "json",
                 "--report-path",
@@ -303,7 +361,7 @@ def run_gitleaks(
                 cmd.append(f"--log-opts={log_opts}")
 
         cmd.append(f"--exit-code={_LEAKS_EXIT_CODE}")
-        result = subprocess.run(cmd, capture_output=True, text=True)
+        result = subprocess.run(cmd, capture_output=True, text=True, env=_gitleaks_env())
 
         # gitleaks can log a fatal scan error and still exit 0, so check both. Treating a
         # failed scan as a clean one would be a false all-clear.
@@ -312,6 +370,12 @@ def run_gitleaks(
         if result.returncode not in (0, _LEAKS_EXIT_CODE) or errors:
             detail = "\n".join(errors) or log.strip()
             raise RuntimeError(f"gitleaks failed (exit code {result.returncode}): {detail}")
+        full_scan = not staged and log_opts is None
+        if full_scan and re.search(r"\b0 commits scanned", log) and _head_has_content(root):
+            raise RuntimeError(
+                "gitleaks read no commits, although the repository has files. Check for git "
+                'settings that hide file contents from "git log -p".'
+            )
 
         report = Path(report_path)
         if not report.exists() or report.stat().st_size == 0:

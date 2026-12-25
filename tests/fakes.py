@@ -5,6 +5,8 @@ The same seed always gives the same value. gitleaks detects each of them like a 
 
 from __future__ import annotations
 
+import base64
+import json
 import random
 import string
 
@@ -52,3 +54,25 @@ def private_key(seed: int = 1) -> str:
     key = ec.derive_private_key(random.Random(seed).getrandbits(500), ec.SECP521R1())
     pem = key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption())
     return pem.decode().strip()
+
+
+def _uuid(seed: int) -> str:
+    digits = text(32, seed, "0123456789abcdef")
+    return "-".join((digits[:8], digits[8:12], digits[12:16], digits[16:20], digits[20:]))
+
+
+def teams_webhook() -> str:
+    return (
+        f"https://acmecorp.webhook.office.com/webhookb2/{_uuid(1)}@{_uuid(2)}"
+        f"/IncomingWebhook/{text(32, 3, '0123456789abcdef')}/{_uuid(4)}"
+    )
+
+
+def jwt_base64(seed: int = 1) -> str:
+    """A JSON Web Token that was base64-encoded once more, as in a Kubernetes manifest."""
+
+    def part(data: dict[str, str]) -> str:
+        return base64.urlsafe_b64encode(json.dumps(data).encode()).decode().rstrip("=")
+
+    token = f"{part({'alg': 'HS256'})}.{part({'sub': text(12, seed)})}.{text(43, seed)}"
+    return base64.b64encode(token.encode()).decode()

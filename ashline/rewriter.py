@@ -52,6 +52,7 @@ _SHELL_LITERAL_RE = re.compile(
     r"""(?P<comment>(?<!\S)\#[^\n]*)|'(?P<single>[^']*)'|"(?P<double>(?:\\.|[^\\"])*)\"""",
     re.DOTALL | re.VERBOSE,
 )
+_KUBERNETES_SECRET_RE = re.compile(r"^kind:[ \t]*[\"']?Secret\b", re.MULTILINE)
 _JSX_ATTRIBUTE_RE = re.compile(r"<[A-Za-z][^<>;(){}]*\s[\w-]+=$")
 
 # The only shapes an LLM snippet may take. Anything else could smuggle arbitrary code
@@ -217,6 +218,8 @@ def _replace_secret_in_content(
 
     if ext in _CONFIG_EXTS:
         content = _rewrite_config(content, secret, env_var, ext)
+        if ext in (".yaml", ".yml") and _KUBERNETES_SECRET_RE.search(content):
+            return content, f"kubectl does not expand ${{{env_var}}}; fill it in before you apply"
         if ext in _NO_EXPANSION_EXTS:
             return content, f"${{{env_var}}} is only expanded if this file's loader supports it"
         return content, None

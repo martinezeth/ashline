@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import shutil
 import subprocess
@@ -14,10 +15,9 @@ from typer.testing import CliRunner, Result
 
 from ashline.cli import app
 from ashline.engine import get_repo_name
-from ashline.receipt import (
-    create_receipt,
-    generate_keypair,
-)
+from ashline.receipt import create_receipt, generate_keypair
+from ashline.scanner import run_gitleaks
+from ashline.vaults.local import LocalVault
 from tests import fakes
 
 runner = CliRunner()
@@ -88,6 +88,111 @@ class TestScanFailuresAreNotCleanResults:
         _commit(repo)
         result = runner.invoke(app, ["scan", str(repo), "--log-opts", "no-such-ref"])
         assert result.exit_code == 2 and "No secrets" not in result.output
+
+
+@needs_gitleaks
+class TestScanReadsTheWholeRepository:
+    """Settings on this computer, or the folder given, must not change what is found."""
+
+    @pytest.fixture
+    def leaky(self, repo: Path) -> Path:
+        (repo / "sub").mkdir()
+        (repo / "sub" / "a.py").write_text(f'k = "{GH}"\n')
+        _commit(repo)
+        return repo
+
+    @pytest.mark.parametrize(
+        ("name", "value"),
+        [("color.ui", "always"), ("color.diff", "always"), ("diff.noprefix", "true"),
+         ("diff.mnemonicPrefix", "true"), ("format.pretty", "oneline")],
+    )
+    def test_git_settings(
+        self, leaky: Path, monkeypatch: pytest.MonkeyPatch, name: str, value: str
+    ) -> None:
+        _git(leaky, "config", name, value)
+        assert [(f.file_path, bool(f.commit)) for f in run_gitleaks(str(leaky))] == [
+            ("sub/a.py", True)
+        ]
+        _git(leaky, "config", "--unset", name)
+        monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+        monkeypatch.setenv("GIT_CONFIG_KEY_0", name)
+        monkeypatch.setenv("GIT_CONFIG_VALUE_0", value)
+        assert [f.file_path for f in run_gitleaks(str(leaky))] == ["sub/a.py"]
+
+    def test_unreadable_commits_are_an_error(self, repo: Path) -> None:
+        (repo / ".gitattributes").write_text("* -diff\n")
+        (repo / "a.py").write_text(f'k = "{GH}"\n')
+        _commit(repo)
+        result = runner.invoke(app, ["scan", str(repo)])
+        assert result.exit_code == 2 and "No secrets" not in result.output
+        assert "no commits" in result.output
+
+    def test_only_empty_files_is_a_clean_result(self, repo: Path) -> None:
+        (repo / "__init__.py").touch()
+        _commit(repo)
+        assert runner.invoke(app, ["scan", str(repo)]).exit_code == 0
+
+    def test_no_commits_is_a_clean_result(self, repo: Path) -> None:
+        assert runner.invoke(app, ["scan", str(repo)]).exit_code == 0
+
+    def test_subfolder_uses_the_root_config(self, leaky: Path) -> None:
+        (leaky / "docs").mkdir()
+        (leaky / "docs" / "example.py").write_text(f'k = "{GH2}"\n')
+        (leaky / ".gitleaks.toml").write_text(
+            "[extend]\nuseDefault = true\n[[allowlists]]\npaths = ['^docs/']\n"
+        )
+        _commit(leaky)
+        for path in (leaky, leaky / "sub", leaky / "docs"):
+            assert [f.file_path for f in run_gitleaks(str(path))] == ["sub/a.py"]
+
+    def test_staged_from_a_subfolder(self, leaky: Path) -> None:
+        (leaky / "b.py").write_text(f'k = "{GH2}"\n')
+        _git(leaky, "add", "b.py")
+        for path in (leaky, leaky / "sub"):
+            assert [f.file_path for f in run_gitleaks(str(path), staged=True)] == ["b.py"]
+
+
+@needs_gitleaks
+class TestWholeSecretIsRewritten:
+    """Rules for which gitleaks reports only part of the secret, or more than the secret."""
+
+    def _swept(self, repo: Path, name: str, source: str) -> tuple[str, dict[str, str], str]:
+        (repo / name).write_text(source)
+        _commit(repo)
+        result = _sweep(repo, "--no-verify")
+        assert result.exit_code == 0, result.output
+        stored = LocalVault(repo / ".env")._entries()
+        return (repo / name).read_text(), stored, " ".join(result.output.split())
+
+    @pytest.mark.parametrize("value", [fakes.teams_webhook(), fakes.jwt_base64()])
+    def test_nothing_is_left_behind(self, repo: Path, value: str) -> None:
+        code, stored, _ = self._swept(repo, "a.py", f'x = "{value}"\n')
+        assert value in stored.values()
+        assert code.startswith("import os\n\nx = os.environ[")
+
+    @pytest.mark.parametrize("quote", ["'", '"'])
+    def test_curl_user(self, repo: Path, quote: str) -> None:
+        value = "admin:" + fakes.text(20)
+        code, stored, _ = self._swept(
+            repo, "a.sh", f"curl -u {quote}{value}{quote} https://example.org/x\n"
+        )
+        assert list(stored.values()) == [value]
+        assert code == f'curl -u "${{{next(iter(stored))}}}" https://example.org/x\n'
+
+    def test_terraform_password(self, repo: Path) -> None:
+        value = fakes.text(16)
+        line = f'administrator_login_password = "{value}"\n'
+        code, stored, _ = self._swept(repo, "main.tf", line)
+        assert list(stored.values()) == [value]
+        assert code == f'administrator_login_password = "${{{next(iter(stored))}}}"\n'
+
+    def test_kubernetes_secret(self, repo: Path) -> None:
+        value = base64.b64encode(fakes.text(20).encode()).decode()
+        manifest = "apiVersion: v1\nkind: Secret\nmetadata:\n  name: x\ndata:\n  password: "
+        code, stored, output = self._swept(repo, "secret.yaml", f"{manifest}{value}\n")
+        name = next(k for k, v in stored.items() if v == value)
+        assert code == f'{manifest}"${{{name}}}"\n'
+        assert "kubectl does not expand" in output
 
 
 @needs_gitleaks
