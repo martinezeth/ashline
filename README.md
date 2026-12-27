@@ -2,6 +2,7 @@
 
 > Find leaked keys, move them out of your code, and check with the provider that the old ones are revoked.
 
+[![Tests](https://github.com/martinezeth/ashline/actions/workflows/tests.yml/badge.svg)](https://github.com/martinezeth/ashline/actions/workflows/tests.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 Replacing a leaked key in code does not turn the key off. Ashline handles both halves:
@@ -302,6 +303,10 @@ Most integrations with an outside account or service have not been verified live
 | T3 Code handoff | Mocked `t3` and `ssh` commands. Links are checked as text, not opened | No |
 
 Before you rely on a beta integration, try it with a key or account you can afford to lose.
+
+## Security
+
+Found a way to make Ashline leak a key, or sign a wrong receipt? Report it privately, as described in [SECURITY.md](SECURITY.md).
 
 ## License
 
