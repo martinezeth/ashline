@@ -130,11 +130,29 @@ class TestSsh:
         assert args[-3:-1] == ["--", "me@box.example"]
         assert kwargs["input"] == PROMPT and PROMPT not in " ".join(args)
         login_shell = shlex.split(args[-1])
-        assert login_shell[:2] == ["sh", "-lc"]
-        assert shlex.split(login_shell[2]) == t3.start_args(path, "A title", "main")
+        assert login_shell[:3] == ["exec", "$SHELL", "-lc"]
+        assert shlex.split(login_shell[3]) == t3.start_args(path, "A title", "main")
+
+    def test_uses_the_login_shell_of_the_remote_user(self, tmp_path: Path) -> None:
+        """zsh and bash read their PATH from files that `sh -l` never opens."""
+        (tmp_path / ".bash_profile").write_text("export PATH=$PATH:/from/profile\n")
+        remote = t3.ssh_args("box", ["printenv", "PATH"])[-1]
+        env = {"HOME": str(tmp_path), "SHELL": "/bin/bash", "PATH": "/usr/bin:/bin"}
+        out = subprocess.run(["/bin/bash", "-c", remote], capture_output=True, text=True, env=env)
+        assert "/from/profile" in out.stdout
+
+    def test_text_printed_by_the_remote_profile_is_skipped(
+        self, run: FakeRun, guard: LeakGuard
+    ) -> None:
+        run.stdout = 'Welcome!\n[note] hi\n[{"threadId": "t1", "title": "One"}]\n'
+        target = t3.Target(kind="custom", ssh_host="box")
+        assert [t["thread_id"] for t in t3.list_threads(target, guard)] == ["t1"]
+
+    def test_branch_with_a_hash(self) -> None:
+        assert "feature/#123-login" in t3.start_args("p", worktree="feature/#123-login")
 
     def test_quoting_survives_real_shells(self, tmp_path: Path) -> None:
-        """Run the remote string through sh twice, as sshd and `sh -lc` would."""
+        """Run the remote string through sh twice, as sshd and the login shell would."""
         canary = tmp_path / "pwned"
         path = f"/x'; touch {canary}; echo '$(touch {canary})"
         remote = t3.ssh_args("box", ["printf", "%s", path])[-1]
@@ -271,14 +289,19 @@ class TestPrompt:
 
     @pytest.mark.parametrize("encode", [str, lambda s: s.encode().hex()])
     def test_refuses_a_secret(self, run: FakeRun, guard: LeakGuard, encode: Any) -> None:
+        note = f"SEC-001 is {encode(SECRET)}"
         with pytest.raises(t3.PromptRefused) as caught:
-            t3.build_prompt([_finding(path=f"x/{encode(SECRET)}.py")], {}, {}, guard)
+            t3.build_prompt([_finding()], {}, {"SEC-001": note}, guard)
         assert SECRET not in str(caught.value)
         with pytest.raises(t3.PromptRefused):
             t3.send(t3.Target(), f"see {encode(SECRET)}", guard)
         with pytest.raises(t3.PromptRefused):
             t3.send(t3.Target(project=f"/x/{encode(SECRET)}"), PROMPT, guard)
         assert not run.calls
+
+    def test_file_named_after_its_key(self, guard: LeakGuard) -> None:
+        prompt = t3.build_prompt([_finding(path=f"x/{SECRET}.py")], {}, {}, guard)
+        assert SECRET not in prompt and "x/SEC-001.py:3" in prompt
 
     def test_stays_under_the_limit(self, guard: LeakGuard) -> None:
         findings = [_finding(n, f"dir/{'é' * 150}{n}.py") for n in range(1, 400)]

@@ -107,10 +107,11 @@ def _ensure_loaded() -> None:
     global _loaded  # noqa: PLW0603
     if _loaded:
         return
-    _loaded = True
     from ashline.verifiers import anthropic as _a  # noqa: F401
     from ashline.verifiers import aws_iam as _aws  # noqa: F401
     from ashline.verifiers import github as _gh  # noqa: F401
     from ashline.verifiers import openai as _oai  # noqa: F401
     from ashline.verifiers import slack as _sl  # noqa: F401
     from ashline.verifiers import stripe as _st  # noqa: F401
+    # Last, so that a second thread waits for the imports instead of finding half the registry.
+    _loaded = True
