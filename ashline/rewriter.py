@@ -66,6 +66,7 @@ _SHELL_LITERAL_RE = re.compile(
     r"""(?P<comment>(?<!\S)\#[^\n]*)|'(?P<single>[^']*)'|"(?P<double>(?:\\.|[^\\"])*)\"""",
     re.DOTALL | re.VERBOSE,
 )
+_OS_LOOKUP_RE = re.compile(r"\bos\.(environ|getenv)\b")
 _KUBERNETES_SECRET_RE = re.compile(r"^kind:[ \t]*[\"']?Secret\b", re.MULTILINE)
 # TypeScript files without JSX, where "<" is never a tag.
 _NO_JSX_EXTS = frozenset({".ts", ".mts", ".cts"})
@@ -406,8 +407,12 @@ def _replace_secret_in_content(
 def _ensure_python_import_os(content: str) -> str:
     tree = _parse_python(content)
     body = tree.body if tree else []
+    first_use = next(
+        (i for i, line in enumerate(content.split("\n"), 1) if _OS_LOOKUP_RE.search(line)), 0
+    )
     for node in body:
-        if isinstance(node, ast.Import):
+        # An import further down does not help a lookup that runs before it.
+        if isinstance(node, ast.Import) and node.lineno <= first_use:
             for alias in node.names:
                 if alias.asname is None and alias.name.split(".")[0] == "os":
                     return content
@@ -457,6 +462,9 @@ def apply_edits(
     # A file that uses only CRLF is rewritten as LF and converted back at the end.
     crlf = "\r\n" in source and source.count("\n") == source.count("\r\n")
     original = content = normalize_newlines(source) if crlf else source
+    # Python and JSON cannot be parsed with a byte order mark, and it must stay the first thing.
+    mark = "\ufeff" if content.startswith("\ufeff") else ""
+    content = content[len(mark) :]
     ext = _effective_ext(file_path)
     edit_map = {e.handle: e for e in edits}
 
@@ -482,8 +490,9 @@ def apply_edits(
             else:
                 print(f"Warning: {message}", file=sys.stderr)
 
-    if ext == ".py" and content != original and re.search(r"\bos\.(environ|getenv)\b", content):
+    if ext == ".py" and mark + content != original and _OS_LOOKUP_RE.search(content):
         content = _ensure_python_import_os(content)
+    content = mark + content
     return content.replace("\n", "\r\n") if crlf else content
 
 

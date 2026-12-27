@@ -1164,6 +1164,34 @@ class TestSweepIsNotStoppedHalfway:
         result = _sweep(leaky, "--no-verify", "--private-key", str(leaky / "none.pem"))
         assert "none.pem" in result.output.replace("\n", "")
 
+@needs_gitleaks
+@respx.mock
+@pytest.mark.parametrize(
+    ("line", "new_status", "verified"),
+    [
+        (f'GITHUB_TOKEN="{GH2}" # new', "live", True),
+        (f"GITHUB_TOKEN='{GH2}'  # new", "live", True),
+    ],
+    ids=["double quotes", "single quotes"],
+)
+def test_replacement_key_is_read_like_a_loader_would(
+    repo: Path, line: str, new_status: str, verified: bool
+) -> None:
+    (repo / "a.py").write_text(f'k = "{GH}"\n')
+    _commit(repo)
+    assert _sweep(repo, "--no-verify").exit_code == 0
+    (repo / ".env").write_text(line + "\n")
+    respx.get(GITHUB_API).mock(
+        side_effect=lambda r: httpx.Response(
+            200 if r.headers["authorization"].split(" ", 1)[1] == GH2 else 401
+        )
+    )
+    assert _sweep(repo).exit_code == 0
+    finding = _receipt(repo)["findings"][0]
+    assert (finding["old_key_status"], finding["new_key_status"]) == ("revoked", new_status)
+    assert finding["agent_claim_verified"] is verified
+
+
 def test_keygen_has_no_key_id_option(tmp_path: Path) -> None:
     result = runner.invoke(app, ["keygen", "--out-dir", str(tmp_path), "--key-id", "x"])
     assert result.exit_code == 2 and not (tmp_path / "ashline.pem").exists()

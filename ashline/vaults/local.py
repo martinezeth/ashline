@@ -12,6 +12,9 @@ from pathlib import Path
 _NEEDS_QUOTING = re.compile(r"[\s\"'#\\$`]")
 _LINE_RE = re.compile(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$")
 _ESCAPES = {"n": "\n", "r": "\r"}
+# A quoted value, with nothing after it but a comment.
+_SINGLE_QUOTED_RE = re.compile(r"('[^']*')\s*#.*")
+_DOUBLE_QUOTED_RE = re.compile(r'("(?:\\.|[^"\\])*")\s*#.*')
 
 
 def _format_value(value: str) -> str:
@@ -24,6 +27,9 @@ def _format_value(value: str) -> str:
 
 
 def _parse_value(text: str) -> str:
+    commented = _SINGLE_QUOTED_RE.fullmatch(text) or _DOUBLE_QUOTED_RE.fullmatch(text)
+    if commented:
+        text = commented.group(1)
     if len(text) >= 2 and text[0] == text[-1] == "'":
         return text[1:-1]
     if len(text) >= 2 and text[0] == text[-1] == '"':

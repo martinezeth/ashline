@@ -3,6 +3,7 @@ from __future__ import annotations
 import ast
 import json
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -630,6 +631,34 @@ class TestPromptScope:
         assert "hunter2" not in prompt and str(tmp_path) not in prompt
         # OTHER was reported for .env only, but it must be redacted in a.py too.
         assert OTHER not in prompt and TOKEN not in prompt
+
+
+class TestPythonImports:
+    def _run(self, tmp_path: Path, source: str) -> str:
+        secret = fakes.github(1)
+        path = tmp_path / "a.py"
+        path.write_bytes(source.replace("SECRET", secret).encode())
+        finding = Finding(handle="SEC-001", provider="github", file_path=str(path), line=1,
+                          fingerprint="x", raw_value=secret)
+        path.write_bytes(apply_edits(str(path), [finding], []).encode())
+        done = subprocess.run([sys.executable, str(path)], env={"GITHUB_TOKEN": "value"},
+                              capture_output=True, text=True)
+        assert done.returncode == 0, done.stderr
+        return path.read_text(encoding="utf-8")
+
+    def test_import_that_comes_too_late(self, tmp_path: Path) -> None:
+        new = self._run(tmp_path, 'k = "SECRET"\n\nimport os\nprint(os.sep)\n')
+        assert new.startswith("import os\n")
+
+    def test_import_that_comes_first_is_enough(self, tmp_path: Path) -> None:
+        new = self._run(tmp_path, 'import sys\nimport os\nk = "SECRET"\n')
+        assert new.count("import os") == 1
+
+    def test_byte_order_mark_stays_first(self, tmp_path: Path) -> None:
+        new = self._run(tmp_path, '\ufeffk = "SECRET"\n')
+        assert new.startswith("\ufeffimport os\n")
+
+
 @pytest.mark.parametrize(
     ("name", "private"),
     [(".env", True), (".env.local", True), (".env-prod", True), (".env_prod", True),
