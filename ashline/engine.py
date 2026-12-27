@@ -428,6 +428,8 @@ class Sweep:
         self.names = entry_names(scan.root, vault.name)
         # Files that apply() could not write.
         self.unwritable: set[str] = set()
+        # Handles that apply() replaced in the code.
+        self.rewritten: set[str] = set()
         self.edits: list[PatchEdit] = []
         # None for a value that is neither in the code nor known to be in the vault.
         self.env_vars: dict[str, str | None] = {}
@@ -514,6 +516,7 @@ class Sweep:
             if f.file_path in self.unwritable
             or f._raw_value in normalize_newlines(rewrites.get(f.file_path, ""))
         ]
+        self.rewritten = {f.handle for f in self.rewritable} - {f.handle for f in remaining}
         plain = self.in_tree - {f.handle for f in self.rewritable}
         plain |= {f.handle for f in remaining}
         self.scan.encoded = {

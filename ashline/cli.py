@@ -1,11 +1,12 @@
-"""Ashline CLI: scan, sweep, verify, ui, keygen."""
+"""Ashline CLI: scan, sweep, verify, ui, keygen, agent."""
 
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NoReturn, Optional
+from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn, Optional
 
 import typer
 from rich.console import Console
@@ -15,6 +16,7 @@ from rich.table import Table
 from ashline import __version__
 
 if TYPE_CHECKING:
+    from ashline.engine import Sweep
     from ashline.scanner import Finding
     from ashline.verifiers import VerifyResult
 
@@ -24,7 +26,7 @@ app = typer.Typer(
         "Find leaked secrets, rewrite them without showing them to a model, and check with "
         "the provider that the old keys are revoked."
     ),
-    no_args_is_help=True,
+    epilog="Coding agents: run 'ashline agent' first. It prints the steps and the rules.",
     # Tracebacks must never print local variables: they can hold raw secrets.
     pretty_exceptions_show_locals=False,
 )
@@ -43,6 +45,10 @@ _VERIFY_EXIT_CODES = (
     "Exit codes: 0 the signature is valid and every old key is revoked, 1 anything else, "
     "including a missing receipt or an unknown key status."
 )
+
+
+def _fail_with(message: str, code: int) -> NoReturn:
+    _fail(message, code)
 
 
 def _fail(message: str, code: int = 1) -> NoReturn:
@@ -126,8 +132,115 @@ def sweep(
     ),
     no_verify: bool = typer.Option(False, "--no-verify", help="Skip the Deterministic Check"),
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip interactive prompts"),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Show the changes with the secrets hidden, and write nothing"
+    ),
+    as_json: bool = typer.Option(
+        False, "--json", help="Print redacted JSON on stdout, messages on stderr, and never pause"
+    ),
 ) -> None:
     """Rewrite leaked secrets, store them in a vault, check the old keys, sign a receipt."""
+    options = _SweepOptions(
+        path=path, vault=vault, model=model, provider=provider, base_url=base_url, no_llm=no_llm,
+        key_id=key_id, private_key=private_key, no_verify=no_verify, pause=not (yes or as_json),
+        dry_run=dry_run,
+    )
+    if not as_json:
+        _sweep(options, {})
+        return
+    data: dict[str, Any] = {}
+    console.stderr = True
+    try:
+        _sweep(options, data)
+    finally:
+        console.stderr = False
+        if data:
+            _print_json(data)
+
+
+class _SweepOptions(NamedTuple):
+    path: str
+    vault: str
+    model: str | None
+    provider: str | None
+    base_url: str | None
+    no_llm: bool
+    key_id: str
+    private_key: str | None
+    no_verify: bool
+    pause: bool
+    dry_run: bool
+
+
+def _relative(path: str, root: Path) -> str:
+    return str(Path(path).relative_to(root))
+
+
+def _sweep_json(
+    job: Sweep,
+    original_places: dict[str, str],
+    results: dict[str, VerifyResult],
+    warnings: list[str],
+) -> dict[str, Any]:
+    """What a program needs to know about a sweep. Holds no secret."""
+    from ashline.exa_docs import get_console_url
+
+    findings: list[dict[str, Any]] = []
+    for f in job.findings:
+        result = results.get(f.handle)
+        findings.append(
+            {
+                **f.to_public_dict(),
+                "file_path": _relative(f.file_path, job.scan.root),
+                "location": original_places[f.handle],
+                "env_var": job.env_vars.get(f.handle),
+                "rewritten": f.handle in job.rewritten,
+                "revoke_url": get_console_url(f.provider),
+                "old_key_status": result.old_key_status if result else "unknown",
+                "old_http_code": result.old_http_code if result else None,
+                "new_key_status": result.new_key_status if result else "unknown",
+                "new_http_code": result.new_http_code if result else None,
+                "verified": result.agent_claim_verified if result else False,
+            }
+        )
+    return {
+        "count": len(findings),
+        "vault": job.vault.name,
+        "findings": findings,
+        "warnings": [w.replace(str(job.scan.root) + os.sep, "") for w in warnings],
+    }
+
+
+def _show_plan(job: Sweep, rewrites: dict[str, str]) -> list[dict[str, Any]]:
+    """Print what a sweep would change, and return the same for JSON."""
+    from ashline.diff import as_text, redacted_rows
+    from ashline.rewriter import read_source
+
+    files: list[dict[str, Any]] = []
+    for path, content in rewrites.items():
+        rows = redacted_rows(path, read_source(Path(path)), content, job.findings, job.guard)
+        name = _relative(path, job.scan.root)
+        files.append({"file": name, "diff": None if rows is None else as_text(rows)})
+        console.print(f"\n[bold]{escape(name)}[/bold]", soft_wrap=True)
+        if rows is None:
+            console.print("  [yellow]Not shown: an encoded copy of a secret is nearby.[/yellow]")
+        for kind, _old, _new, text in rows or []:
+            style = {"-": "red", "+": "green"}.get(kind, "dim")
+            sign = {"=": " ", "@": "..."}.get(kind, kind)
+            console.print(f"  {sign} {text}", style=style, markup=False, soft_wrap=True)
+    return files
+
+
+def _sweep(options: _SweepOptions, data: dict[str, Any]) -> None:
+    """Run a sweep. data is filled with the JSON result."""
+    path, vault, model, provider, base_url = options[:5]
+    no_llm, key_id, private_key, no_verify = options[5:9]
+
+    def _fail(message: str, code: int) -> NoReturn:
+        data.clear()
+        data["error"] = message
+        _fail_with(message, code)
+
     from ashline.engine import (
         VAULT_NAMES,
         Scan,
@@ -151,14 +264,19 @@ def sweep(
     findings = scanned.findings
 
     if not findings:
+        data.update(count=0, findings=[])
         console.print("[green]No secrets found. Nothing to sweep.[/green]")
         raise typer.Exit(0)
 
     console.print(f"[yellow]Found {len(findings)} secret(s). Starting sweep...[/yellow]")
 
     # Anything that can fail on configuration happens before files are touched.
+    pk_pem = b""
     try:
-        pk_pem = load_signing_key(private_key, lambda m: console.print(f"[dim]{escape(m)}[/dim]"))
+        if not options.dry_run:
+            pk_pem = load_signing_key(
+                private_key, lambda m: console.print(f"[dim]{escape(m)}[/dim]")
+            )
     except RuntimeError as exc:
         _fail(str(exc), code=2)
     try:
@@ -168,7 +286,7 @@ def sweep(
         _fail(str(exc) if known else f"Vault error: {type(exc).__name__}", code=2)
     try:
         job.preflight()
-        if not no_verify:
+        if not no_verify and not options.dry_run:
             # Bad proxy settings must show up now, not after the code is rewritten.
             provider_client().close()
     except Exception as exc:
@@ -197,13 +315,30 @@ def sweep(
             console.print("[yellow]Falling back to deterministic mode.[/yellow]")
 
     # Vault first: if storing fails, the code still works and nothing is lost.
+    warnings: list[str] = []
+    places = {
+        f.handle: "working_tree"
+        if f.handle in job.in_tree
+        else "encoded" if f.handle in scanned.encoded else "git_history"
+        for f in findings
+    }
     try:
         job.assign()
-        job.store()
+        if not options.dry_run:
+            job.store()
     except Exception as exc:
         _fail(f"Vault error, no code was changed: {safe_detail(exc)}", code=2)
 
-    for f in job.apply(job.rewrites()):
+    rewrites = job.rewrites(warnings.append)
+    for warning in warnings:
+        typer.echo(f"Warning: {warning}", err=True)
+    if options.dry_run:
+        files = _show_plan(job, rewrites)
+        data.update(_sweep_json(job, places, {}, warnings), dry_run=True, files=files, receipt=None)
+        console.print("\n[green]Preview only. Nothing was changed.[/green]")
+        return
+
+    for f in job.apply(rewrites):
         why = ", which could not be written" if f.file_path in job.unwritable else ""
         console.print(f"[red]  {f.handle}: still present in {escape(f.file_path)}{why}[/red]")
     for f in findings:
@@ -241,7 +376,7 @@ def sweep(
             )
     console.print(f"[dim]  {HISTORY_NOTE}[/dim]")
 
-    if not no_verify and not yes and sys.stdin.isatty():
+    if not no_verify and options.pause and sys.stdin.isatty():
         console.print("\n[bold]Press Enter after rotating your keys to verify...[/bold]")
         input()
 
@@ -261,6 +396,9 @@ def sweep(
 
     job.write_receipt(results, pk_pem, key_id)
     out_dir = scanned.root / ".ashline"
+    data.update(
+        _sweep_json(job, places, results, warnings), dry_run=False, receipt=".ashline/receipt.json"
+    )
     console.print(f"\n[green]Receipt written to {escape(str(out_dir / 'receipt.json'))}[/green]")
     console.print(f"[green]Markdown written to {escape(str(out_dir / 'receipt.md'))}[/green]")
 
@@ -441,6 +579,18 @@ def keygen(
     console.print("[dim]  Private key stored securely (contents not displayed)[/dim]")
 
 
+@app.command()
+def agent() -> None:
+    """Print instructions that let a coding agent fix leaked keys without seeing them."""
+    from ashline.agent import GUIDE
+
+    typer.echo(GUIDE, nl=False)
+
+
+def _in_terminal() -> bool:
+    return sys.stdout.isatty()
+
+
 @app.callback(invoke_without_command=True)
 def main(
     ctx: typer.Context,
@@ -451,4 +601,8 @@ def main(
         console.print(f"ashline {__version__}")
         raise typer.Exit(0)
     if ctx.invoked_subcommand is None:
-        console.print(ctx.get_help())
+        # Told to "run ashline", a coding agent runs just that and reads the output through a pipe.
+        if _in_terminal():
+            console.print(ctx.get_help())
+        else:
+            agent()

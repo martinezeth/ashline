@@ -7,14 +7,12 @@ response is checked by Leak Guard before it is written.
 
 from __future__ import annotations
 
-import difflib
 import errno
 import functools
 import hmac
 import importlib.util
 import json
 import os
-import re
 import secrets
 import shutil
 import threading
@@ -30,6 +28,7 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 
 from ashline import __version__, t3
+from ashline.diff import redacted_rows
 from ashline.engine import (
     VAULT_NAMES,
     Scan,
@@ -49,7 +48,7 @@ from ashline.engine import (
 from ashline.exa_docs import get_console_url, lookup_revocation_docs_sync
 from ashline.llm import COMMON_MODELS, PROVIDER_DEFAULTS, LLMClient, LLMError
 from ashline.receipt import evaluate_receipt, public_view, render_report
-from ashline.rewriter import is_dotenv, read_source, redact_snippet
+from ashline.rewriter import read_source
 from ashline.scanner import Finding, env_var_for
 from ashline.vaults.local import LocalVault, VaultFileError
 from ashline.verifiers import VerifyResult, get_verifier
@@ -58,8 +57,6 @@ from ashline.wire import LeakGuard, WireLeakError
 HOST = "127.0.0.1"
 DEFAULT_PORT = 4319
 _MAX_BODY = 64 * 1024
-_DIFF_CONTEXT = 8
-_MAX_LINE = 400
 
 _PROVIDER_LABELS = {
     "openai": "OpenAI",
@@ -111,50 +108,6 @@ def _text(data: dict[str, Any], key: str, limit: int = 4096) -> str | None:
     if not isinstance(value, str) or len(value) > limit:
         raise ApiError(400, f"Invalid {key}.")
     return value.strip() or None
-
-
-# --- diff -----------------------------------------------------------------------------------
-
-_DOTENV_RE = re.compile(r"^(\s*#?\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*\s*=\s*)(\S.*)$")
-_HANDLE_OR_REF_RE = re.compile(r"[\"']?(?:SEC-\d{3,}|\$\{[A-Z_][A-Z0-9_]*\})[\"']?")
-
-
-
-
-
-def _mask_dotenv(line: str) -> str:
-    """Hide dotenv values, which may be secrets gitleaks did not report."""
-    match = _DOTENV_RE.match(line)
-    if match and not _HANDLE_OR_REF_RE.fullmatch(match.group(2).strip()):
-        return match.group(1) + "••••••"
-    return line
-
-
-def _diff_rows(before: str, after: str, dotenv: bool) -> list[list[Any]]:
-    """Rows of [kind, old line number, new line number, text]; "@" marks skipped lines."""
-
-    def lines(text: str) -> list[str]:
-        out = text.encode("utf-8", "replace").decode("utf-8").splitlines()
-        return [_mask_dotenv(line) for line in out] if dotenv else out
-
-    old, new = lines(before), lines(after)
-
-    def row(kind: str, a: int | None, b: int | None, text: str) -> list[Any]:
-        shown = text if len(text) <= _MAX_LINE else text[:_MAX_LINE] + " ..."
-        return [kind, a, b, shown]
-
-    rows: list[list[Any]] = []
-    matcher = difflib.SequenceMatcher(None, old, new, autojunk=False)
-    for group in matcher.get_grouped_opcodes(_DIFF_CONTEXT):
-        if rows:
-            rows.append(["@", None, None, ""])
-        for tag, a1, a2, b1, b2 in group:
-            if tag == "equal":
-                rows += [row("=", a1 + i + 1, b1 + i + 1, old[a1 + i]) for i in range(a2 - a1)]
-                continue
-            rows += [row("-", i + 1, None, old[i]) for i in range(a1, a2)]
-            rows += [row("+", None, i + 1, new[i]) for i in range(b1, b2)]
-    return rows
 
 
 # --- session --------------------------------------------------------------------------------
@@ -432,18 +385,12 @@ class Session:
     def _file_diff(self, path: str, content: str) -> dict[str, Any]:
         assert self.plan is not None
         findings = self.scan.findings
-        rows = _diff_rows(
-            redact_snippet(self.plan.originals[path], findings),
-            redact_snippet(content, findings),
-            is_dotenv(Path(path).name),
-        )
-        # Another encoding of a secret elsewhere in the file would survive the redaction.
-        withheld = self.outbound.contains_secret("\n".join(row[3] for row in rows))
+        rows = redacted_rows(path, self.plan.originals[path], content, findings, self.outbound)
         return {
             "file": self._relative(path),
             "handles": [f.handle for f in self.plan.job.rewritable if f.file_path == path],
-            "rows": [] if withheld else rows,
-            "withheld": withheld,
+            "rows": rows or [],
+            "withheld": rows is None,
         }
 
     def apply(self, data: dict[str, Any]) -> dict[str, Any]:

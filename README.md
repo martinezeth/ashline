@@ -45,15 +45,24 @@ ashline verify
 ashline ui .
 ```
 
+### With a coding agent
+
+Once Ashline is installed, tell your agent (Claude Code, Codex, Cursor or any other that can run commands):
+
+> Run ashline
+
+A program that runs plain `ashline` gets a short guide instead of the help text. In a terminal, `ashline agent` prints the same guide. It explains how to find the keys, show you the changes, apply them and check the old keys, using handles such as `SEC-001` instead of the values. It asks you to revoke the keys, and adds no files to your repository. The guide is advice to the agent. It cannot stop an agent from opening a file that holds a key.
+
 ## Commands
 
 | Command | What it does |
 |---------|--------------|
 | `ashline scan [PATH]` | Find leaked secrets in commits. `--staged` scans staged changes, `--log-opts` limits the commit range, `--json` prints JSON |
-| `ashline sweep [PATH]` | Rewrite, store, check and sign. `--vault`, `--provider`, `--model`, `--base-url`, `--no-llm`, `--no-verify`, `--yes` |
+| `ashline sweep [PATH]` | Rewrite, store, check and sign. `--vault`, `--provider`, `--model`, `--base-url`, `--no-llm`, `--no-verify`, `--yes`. `--dry-run` shows the changes and writes nothing. `--json` prints JSON and never pauses |
 | `ashline verify` | Verify a receipt. `--receipt`, `--pubkey`, `--fail-on-unverified`, `--report FILE`, `--json` |
 | `ashline ui [PATH]` | Open the local web UI. `--port`, `--no-open`, `--vault` |
 | `ashline keygen` | Create a signing keypair. `--out-dir`, `--force` |
+| `ashline agent` | Print instructions for a coding agent |
 
 JSON output holds handles, fingerprints, locations and statuses, never a detected value.
 
