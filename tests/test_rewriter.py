@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import json
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -379,7 +380,7 @@ class TestOtherLanguages:
             ("a.json", f'{{"u": "https://x:{TOKEN}@h"}}', '{"u": "https://x:${T}@h"}'),
             ("a.toml", f"k = 'p-{TOKEN}'", "k = 'p-${T}'"),
             ("a.yml", f"a: {TOKEN}\nb: x-{TOKEN}\n", 'a: "${T}"\nb: x-${T}\n'),
-            ("a.go", f'k := "{TOKEN}"', 'k := "${T}"'),
+            ("a.rs", f'let k = "{TOKEN}";', 'let k = "${T}";'),
         ],
     )
     def test_exact(self, tmp_path: Path, name: str, source: str, expected: str) -> None:
@@ -395,8 +396,98 @@ class TestOtherLanguages:
     def test_unsupported_type_warns(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        _rewrite(tmp_path, "a.go", f'k := "{TOKEN}"')
+        _rewrite(tmp_path, "a.rs", f'let k = "{TOKEN}";')
         assert "unsupported file type" in capsys.readouterr().err
+
+    @pytest.mark.parametrize(
+        ("name", "source", "expected"),
+        [
+            ("a.go", 'k := "@"', 'k := os.Getenv("T")'),
+            ("a.go", "k := `@`", 'k := os.Getenv("T")'),
+            ("a.go", '// "@"\nk := "@"', '// "T"\nk := os.Getenv("T")'),
+            ("a.rb", "k = '@' # it's", 'k = ENV.fetch("T") # it\'s'),
+            ("a.rb", 'x = "http://h"\nk = "@"', 'x = "http://h"\nk = ENV.fetch("T")'),
+            ("a.rb", 'l << x\nk = "@"', 'l << x\nk = ENV.fetch("T")'),
+            ("a.java", 'class A { String k = "@"; }', 'class A { String k = System.getenv("T"); }'),
+            ("a.kt", 'val k = "@"', 'val k = System.getenv("T")'),
+            ("a.php", "<?php\nreturn ['k' => '@'];", "<?php\nreturn ['k' => getenv(\"T\")];"),
+            ("a.cs", 'var k = "@";', 'var k = System.Environment.GetEnvironmentVariable("T");'),
+        ],
+    )
+    def test_whole_string_becomes_a_lookup(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+        name: str,
+        source: str,
+        expected: str,
+    ) -> None:
+        assert _rewrite(tmp_path, name, source.replace("@", TOKEN)) == expected
+        assert capsys.readouterr().err == ""
+
+    @pytest.mark.parametrize(
+        ("name", "source"),
+        [
+            # Part of a longer string.
+            ("a.go", 'k := "Bearer @"'),
+            ("a.go", 'k := `{\n  "k": "@"\n}`'),
+            ("a.rb", "k = '{\"k\": \"@\"}'"),
+            ("a.rb", 'k = "#{f("@")}"'),
+            ("a.rb", 'k = <<~EOS\n  k: "@"\nEOS\n'),
+            ("a.kt", 'val k = """{"k": "@"}"""'),
+            ("a.cs", 'var k = @"{""k"": ""@@""}";'.replace("@@", "@")),
+            # A lookup is not allowed here, so the file would no longer compile.
+            ("a.go", 'const k = "@"'),
+            ("a.go", 'const (\n\ta = "b"\n\tk = "@"\n)'),
+            ("a.java", 'class A { @Value("@") String k; }'),
+            ("a.java", 'switch (x) { case "@": }'),
+            ("a.kt", 'const val k = "@"'),
+            ("a.cs", 'const string k = "@";'),
+            ("a.cs", 'void F(string k = "@") {}'),
+            ("a.php", "<?php\nclass A {\n  private $c = [\n    'k' => '@',\n  ];\n}"),
+            ("a.php", "<?php\nfunction f($k = '@') {}"),
+            ("a.php", '<?php ?>\n<a href="@">'),
+        ],
+    )
+    def test_other_strings_get_a_placeholder_and_a_warning(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str], name: str, source: str
+    ) -> None:
+        # A C# verbatim string starts with the marker used here for the token.
+        head, _, tail = source.rpartition("@")
+        expected = head + "${T}" + tail
+        assert _rewrite(tmp_path, name, head + TOKEN + tail) == expected
+        assert "finish by hand" in capsys.readouterr().err
+
+    @pytest.mark.parametrize(
+        ("header", "expected"),
+        [
+            ("package main\n", 'package main\n\nimport "os"\n'),
+            (
+                '// Doc.\npackage main\n\nimport "fmt"\n',
+                '// Doc.\npackage main\n\nimport "os"\n\nimport "fmt"\n',
+            ),
+            ('package main\n\nimport "os"\n', 'package main\n\nimport "os"\n'),
+            ('package a\n\nimport (\n\t"os"\n)\n', 'package a\n\nimport (\n\t"os"\n)\n'),
+        ],
+    )
+    def test_go_imports_os_once(self, tmp_path: Path, header: str, expected: str) -> None:
+        result = _rewrite(tmp_path, "a.go", f'{header}\nvar k = "{TOKEN}"\n')
+        assert result == f'{expected}\nvar k = os.Getenv("T")\n'
+
+    def test_go_import_not_added_without_a_lookup(self, tmp_path: Path) -> None:
+        result = _rewrite(tmp_path, "a.go", f'package a\n\nconst k = "{TOKEN}"\n')
+        assert "import" not in result
+
+    def test_snippet_for_another_language_is_ignored(self, tmp_path: Path) -> None:
+        edit = PatchEdit("SEC-001", "T", 'ENV["T"]')
+        assert _rewrite(tmp_path, "a.go", f'k := "{TOKEN}"', [edit]) == 'k := os.Getenv("T")'
+        assert _rewrite(tmp_path, "a.rb", f'k = "{TOKEN}"', [edit]) == 'k = ENV["T"]'
+
+    @pytest.mark.skipif(not shutil.which("ruby"), reason="needs ruby")
+    def test_ruby_result_runs(self, tmp_path: Path) -> None:
+        script = _rewrite(tmp_path, "a.rb", f"h = {{ 'k' => '{TOKEN}' }}\nprint h['k']\n")
+        out = subprocess.run(["ruby", "-e", script], env={"T": "tok"}, capture_output=True)
+        assert out.stdout == b"tok"
 
     def test_approved_snippet_used_for_other_languages(self, tmp_path: Path) -> None:
         edit = PatchEdit("SEC-001", "T", 'os.Getenv("T")')

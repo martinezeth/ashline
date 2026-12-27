@@ -92,7 +92,7 @@ flowchart LR
 - **Scan.** gitleaks reads all of the repository's commits, with the `.gitleaks.toml` in its root if there is one, even when you pass a subfolder. That includes keys typed while resolving a merge, and files that `.gitattributes` hides from diffs. Uncommitted changes are not scanned, except staged ones with `scan --staged`.
 - **Locate.** Each value is then looked for in every tracked file as it is now, so renamed and copied files are rewritten too. Links, binary files and files over 5 MB are skipped. A copy in base64, URL or hex form is reported for you to replace by hand.
 - **Store.** Each old value goes into the vault and is read back before any code changes. Existing entries are never overwritten: a numbered name such as `GITHUB_TOKEN_2` is used instead. Ashline remembers which entry it used in `~/.config/ashline/vault-names.json`, which holds keyed hashes of the values, not the values.
-- **Rewrite.** Each hardcoded value becomes an environment variable lookup in the file's language. A model's suggestion is used only if it is a plain lookup. JSON, TOML, Kubernetes Secrets and unrecognised files get a `${VAR}` placeholder and a warning, because most loaders do not expand it. If a rewrite could break a file, for example a string inside `${...}` in a JavaScript template, the file stays as it is and Ashline tells you to edit it by hand.
+- **Rewrite.** Each hardcoded value becomes an environment variable lookup in the file's language. This covers Python, JavaScript, TypeScript, shell, Go, Ruby, Java, Kotlin, PHP and C#. A model's suggestion is used only if it is a plain lookup. In the last six, a key inside a longer string, or where only a constant is allowed, gets a `${VAR}` placeholder and a warning. JSON, TOML, Kubernetes Secrets and unrecognised files get a `${VAR}` placeholder and a warning, because most loaders do not expand it. If a rewrite could break a file, for example a string inside `${...}` in a JavaScript template, the file stays as it is and Ashline tells you to edit it by hand.
 - **Rotate.** Ashline prints the provider's console link and waits. Skip the pause with `--yes`. Put the new key in the same vault entry to have it checked too. For a value that is only in git history and that Ashline never stored, there is no entry to check, and the receipt has `null` as its `env_var`.
 - **Check and sign.** Results go into `.ashline/receipt.json` and `.ashline/receipt.md`.
 
@@ -285,7 +285,7 @@ The PR Gate verifies the receipt and posts the result as a comment. With `fail-o
 
 ## Testing status
 
-No integration with an outside account or service has been verified live. "Mocked" means the tests check what Ashline sends and how it handles replies written by hand, so a difference in the real service would not be caught.
+Most integrations with an outside account or service have not been verified live. "Mocked" means the tests check what Ashline sends and how it handles replies written by hand, so a difference in the real service would not be caught.
 
 | Part | Tested with | Live-verified |
 |------|-------------|---------------|
@@ -293,7 +293,8 @@ No integration with an outside account or service has been verified live. "Mocke
 | Receipts and `ashline verify` | Real Ed25519 keys, including tampered receipts | Not applicable, runs locally |
 | Local UI server | Real HTTP requests on `127.0.0.1`, including bad `Host`, `Origin` and token. Page behaviour in the browser is checked by hand | Not applicable, runs locally |
 | Deterministic Check: GitHub, Stripe, OpenAI, Anthropic, AWS IAM, Slack | Mocked HTTP replies | No |
-| LLMs: OpenAI, Anthropic, Gemini, xAI, OpenAI-compatible | Mocked HTTP replies. No local server such as Ollama has been tried | No |
+| LLMs: OpenAI, Anthropic, OpenAI-compatible | Mocked HTTP replies, and real ones from the listed OpenAI and Anthropic models and a small model on Ollama | Yes |
+| LLMs: Gemini, xAI | Mocked HTTP replies | No |
 | 1Password vault | Mocked `op` command | No |
 | AWS Secrets Manager vault | Mocked `boto3` client | No |
 | Exa lookup | Mocked HTTP replies | No |

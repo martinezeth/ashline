@@ -76,8 +76,18 @@ SYSTEM_PROMPT = (
     "that reads from that environment variable instead of using the hardcoded value.\n\n"
     "Respond with a JSON array of objects, each with:\n"
     '- "handle": the SEC-NNN handle\n'
-    '- "env_var": suggested environment variable name (UPPER_SNAKE_CASE)\n'
-    '- "snippet": the replacement code using the env var\n\n'
+    '- "env_var": suggested environment variable name (UPPER_SNAKE_CASE). Use the usual name '
+    "where there is one, such as GITHUB_TOKEN\n"
+    '- "snippet": one expression that takes the place of the quoted string. Not a statement, '
+    "and no default value\n\n"
+    "Any other form of snippet is rejected. With NAME as the variable, use:\n"
+    'Python: os.environ["NAME"]\n'
+    "JavaScript and TypeScript: process.env.NAME\n"
+    'Go: os.Getenv("NAME")\n'
+    'Ruby: ENV.fetch("NAME")\n'
+    'Java and Kotlin: System.getenv("NAME")\n'
+    'PHP: getenv("NAME")\n'
+    'C#: System.Environment.GetEnvironmentVariable("NAME")\n\n'
     "Only output the JSON array, nothing else."
 )
 
@@ -192,16 +202,18 @@ def _resolve_provider(provider: str | None, base_url: str | None) -> tuple[str, 
 
 
 def _build_openai_body(
-    model: str, redacted_snippets: str
+    model: str, redacted_snippets: str, provider: str = "openai"
 ) -> dict[str, Any]:
-    return {
+    body: dict[str, Any] = {
         "model": model,
         "messages": [
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": redacted_snippets},
         ],
-        "temperature": 0.0,
     }
+    if provider != "openai":  # its current models answer HTTP 400 when this is set
+        body["temperature"] = 0.0
+    return body
 
 
 def _build_anthropic_body(
@@ -209,7 +221,7 @@ def _build_anthropic_body(
 ) -> dict[str, Any]:
     return {
         "model": model,
-        "max_tokens": 4096,
+        "max_tokens": 16000,  # thinking counts towards this too
         "system": SYSTEM_PROMPT,
         "messages": [
             {"role": "user", "content": redacted_snippets},
@@ -326,7 +338,7 @@ class LLMClient:
             return "POST", url, body
 
         url = f"{self._base_url}/chat/completions"
-        body = _build_openai_body(self._model, redacted_snippets)
+        body = _build_openai_body(self._model, redacted_snippets, self._provider)
         return "POST", url, body
 
     def _extract_text(self, data: dict[str, Any]) -> str:

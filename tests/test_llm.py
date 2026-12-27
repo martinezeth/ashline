@@ -90,7 +90,9 @@ class TestAnthropic:
         assert req.headers["anthropic-version"] == "2023-06-01"
         body = json.loads(req.content)
         assert body["model"] == "test-model"
-        assert body["max_tokens"] == 4096
+        # Thinking counts towards this limit too.
+        assert body["max_tokens"] == 16000
+        assert "temperature" not in body
         assert body["messages"][0]["role"] == "user"
 
         assert len(edits) == 1
@@ -446,3 +448,31 @@ class TestBaseUrlFromTheEnvironment:
         _clear_env(monkeypatch)
         monkeypatch.setenv("ASHLINE_BASE_URL", self.LOCAL)
         assert self._host("openai", "https://proxy.test/v1") == "proxy.test"
+
+
+def test_openai_body_has_no_temperature(monkeypatch: pytest.MonkeyPatch) -> None:
+    """OpenAI's current models answer HTTP 400 when it is set."""
+    _clear_env(monkeypatch)
+    with LLMClient(provider="openai", model="m") as client:
+        assert "temperature" not in client.describe_request("x")["body"]
+    with LLMClient(provider="openai-compatible", base_url="http://localhost", model="m") as client:
+        assert client.describe_request("x")["body"]["temperature"] == 0.0
+
+
+def test_prompt_shows_only_lookups_that_are_accepted() -> None:
+    from ashline.llm import SYSTEM_PROMPT
+    from ashline.rewriter import _approved_snippet
+
+    examples = {
+        ".py": 'os.environ["NAME"]',
+        ".ts": "process.env.NAME",
+        ".go": 'os.Getenv("NAME")',
+        ".rb": 'ENV.fetch("NAME")',
+        ".java": 'System.getenv("NAME")',
+        ".kt": 'System.getenv("NAME")',
+        ".php": 'getenv("NAME")',
+        ".cs": 'System.Environment.GetEnvironmentVariable("NAME")',
+    }
+    for ext, example in examples.items():
+        assert example in SYSTEM_PROMPT
+        assert _approved_snippet(example, "NAME", ext) == example

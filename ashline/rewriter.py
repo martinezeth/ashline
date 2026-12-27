@@ -84,14 +84,55 @@ _BY_HAND = "could not be rewritten safely; edit this file by hand"
 # (or a hardcoded default) into the repository.
 _PY_SNIPPETS = ('os.environ["{v}"]', 'os.environ.get("{v}")', 'os.getenv("{v}")')
 _JS_SNIPPETS = ("process.env.{v}", 'process.env["{v}"]', "import.meta.env.{v}")
-_OTHER_SNIPPETS = (
-    'os.Getenv("{v}")',
-    'ENV["{v}"]',
-    'ENV.fetch("{v}")',
-    'getenv("{v}")',
-    'System.getenv("{v}")',
-    'Environment.GetEnvironmentVariable("{v}")',
-)
+# The first one is what the built-in rewrite uses.
+_SNIPPETS_BY_EXT = {
+    ".go": ('os.Getenv("{v}")',),
+    ".rb": ('ENV.fetch("{v}")', 'ENV["{v}"]'),
+    ".java": ('System.getenv("{v}")',),
+    ".kt": ('System.getenv("{v}")',),
+    ".kts": ('System.getenv("{v}")',),
+    ".php": ('getenv("{v}")',),
+    # With the namespace, so that it works without "using System;".
+    ".cs": ('System.Environment.GetEnvironmentVariable("{v}")',),
+}
+_OTHER_SNIPPETS = tuple(dict.fromkeys(s for group in _SNIPPETS_BY_EXT.values() for s in group))
+
+_LINE_STRINGS = r""""(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'"""
+_LONG_STRINGS = r""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'"""
+_SLASH_COMMENTS = r"//[^\n]*|/\*.*?\*/"
+
+
+def _literals(comments: str, strings: str) -> re.Pattern[str]:
+    return re.compile(rf"(?P<comment>{comments})|(?:{strings})", re.DOTALL)
+
+
+_C_LIKE_RE = _literals(_SLASH_COMMENTS, r'"""+.*?"""+|' + _LINE_STRINGS)
+_LITERALS_BY_EXT = {
+    ".go": _literals(_SLASH_COMMENTS, r"`[^`]*`|" + _LINE_STRINGS),
+    ".rb": _literals(r"\#[^\n]*", _LONG_STRINGS),
+    ".java": _C_LIKE_RE,
+    ".kt": _C_LIKE_RE,
+    ".kts": _C_LIKE_RE,
+    ".php": _literals(_SLASH_COMMENTS + r"|\#(?!\[)[^\n]*", _LONG_STRINGS),
+    ".cs": _C_LIKE_RE,
+}
+# Text in a heredoc can look like a string.
+_HEREDOC_RE = re.compile(r"<<[~-]?[\"'`]?[A-Za-z_]|<<<[ \t]*[\"']?[A-Za-z_]")
+_ANNOTATION = r"@\w[\w.:]*\s*\([^()]*$"
+# What comes before a string where only a constant is allowed, so a lookup would not compile.
+_CONSTANT_ONLY = {
+    ".go": re.compile(r"^\s*const\b"),
+    ".java": re.compile(rf"{_ANNOTATION}|\bcase\b[^:>]*$"),
+    ".kt": re.compile(rf"\bconst\b|{_ANNOTATION}"),
+    ".kts": re.compile(rf"\bconst\b|{_ANNOTATION}"),
+    ".php": re.compile(
+        r"\b(const|public|protected|private|var|static|readonly|function|fn)\b|\#\["
+    ),
+    ".cs": re.compile(
+        r"\bconst\b|\[\s*\w[\w.:]*\s*\([^()]*$|\bcase\b[^:>]*$|\([^()]*\w[?\]>]*\s+\w+\s*=\s*$"
+    ),
+}
+_GO_CONST_BLOCK_RE = re.compile(r"^[ \t]*const[ \t]*\((?!.*^[ \t]*\))", re.DOTALL | re.MULTILINE)
 
 
 def read_source(path: Path) -> str:
@@ -108,7 +149,11 @@ def _approved_snippet(snippet: str, env_var: str, ext: str) -> str | None:
     if ext in _CONFIG_EXTS or ext in _SHELL_EXTS:
         return None
     shapes = (
-        _PY_SNIPPETS if ext == ".py" else _JS_SNIPPETS if ext in _JS_EXTS else _OTHER_SNIPPETS
+        _PY_SNIPPETS
+        if ext == ".py"
+        else _JS_SNIPPETS
+        if ext in _JS_EXTS
+        else _SNIPPETS_BY_EXT.get(ext, _OTHER_SNIPPETS)
     )
     normalized = snippet.strip().replace("'", '"')
     return normalized if normalized in {s.format(v=env_var) for s in shapes} else None
@@ -353,6 +398,60 @@ def _rewrite_config(content: str, secret: str, env_var: str, ext: str) -> str:
     return content.replace(secret, ref)
 
 
+def _constant_only(code: str, end: int, ext: str) -> bool:
+    """Whether the string at end is somewhere a function call is not allowed."""
+    pattern = _CONSTANT_ONLY.get(ext)
+    if not pattern:
+        return False
+    start = code.rfind("\n", 0, end) + 1
+    if ext in (".java", ".cs", ".php"):
+        # These end every statement with one of these characters.
+        start = max(code.rfind(char, 0, end) for char in ";{}") + 1
+    if pattern.search(code[start:end]):
+        return True
+    return ext == ".go" and _GO_CONST_BLOCK_RE.search(code[:end]) is not None
+
+
+def _rewrite_strings(content: str, secret: str, env_var: str, whole: str, ext: str) -> str:
+    """Replace strings that hold only the secret with a lookup, where one is allowed.
+
+    Every other occurrence is left alone, apart from those in comments.
+    """
+    literal = _LITERALS_BY_EXT[ext]
+    if ext in (".rb", ".php") and _HEREDOC_RE.search(content):
+        return content
+    if ext == ".php" and (not content.lstrip().startswith("<?php") or "?>" in content):
+        return content  # text outside the PHP tags is HTML
+    code = literal.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), content)
+
+    def repl(m: re.Match[str]) -> str:
+        text = m.group(0)
+        if m.group("comment"):
+            return text.replace(secret, env_var)
+        if text[1:-1] != secret:
+            return text
+        before, after = content[: m.start()][-1:], content[m.end() :][:1]
+        # A prefix such as C#'s @, a doubled quote inside a longer string, or a Ruby hash key.
+        if before in ("@", "$", '"', "'") or before.isalnum() or after in ("\"", "'"):
+            return text
+        if ext == ".rb" and after == ":":
+            return text
+        return text if _constant_only(code, m.start(), ext) else whole
+
+    return literal.sub(repl, content)
+
+
+def _ensure_go_import_os(content: str) -> str:
+    literal = _LITERALS_BY_EXT[".go"]
+    if re.search(r'^[ \t]*(?:import[ \t]*\(?[ \t]*)?"os"', content, re.MULTILINE):
+        return content
+    code = literal.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), content)
+    package = re.search(r"^[ \t]*package[ \t]+\w+[^\n]*", code, re.MULTILINE)
+    if not package:
+        return content
+    return content[: package.end()] + '\n\nimport "os"' + content[package.end() :]
+
+
 def _parses(content: str, ext: str) -> bool:
     try:
         if ext == ".json":
@@ -394,6 +493,14 @@ def _replace_secret_in_content(
         if ext in _NO_EXPANSION_EXTS:
             return content, f"${{{env_var}}} is only expanded if this file's loader supports it"
         return content, None
+
+    if ext in _LITERALS_BY_EXT:
+        whole_string = snippet or _SNIPPETS_BY_EXT[ext][0].format(v=env_var)
+        content = _rewrite_strings(content, secret, env_var, whole_string, ext)
+        if secret not in content:
+            return content, None
+        content = content.replace(secret, f"${{{env_var}}}")
+        return content, "replaced with a placeholder that nothing fills in, finish by hand"
 
     if snippet:
         for quote in ('"', "'"):
@@ -492,6 +599,8 @@ def apply_edits(
 
     if ext == ".py" and mark + content != original and _OS_LOOKUP_RE.search(content):
         content = _ensure_python_import_os(content)
+    if ext == ".go" and mark + content != original and "os.Getenv(" in content:
+        content = _ensure_go_import_os(content)
     content = mark + content
     return content.replace("\n", "\r\n") if crlf else content
 
