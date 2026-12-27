@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
 from unittest.mock import patch
 
@@ -496,3 +498,14 @@ def test_e2e_keypair_reuse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     second = runner.invoke(app, args)
     assert second.exit_code == 0 and "Using existing keypair" in second.output
     assert [(config_dir / name).read_bytes() for name in ("ashline.pem", "ashline.pub")] == keys
+
+
+def test_install_hints_use_the_package_name() -> None:
+    root = Path(__file__).parent.parent
+    name = tomllib.loads((root / "pyproject.toml").read_text())["project"]["name"]
+    hints = [
+        hint
+        for path in (root / "ashline").rglob("*.py")
+        for hint in re.findall(r"pipx inject (\S+)", path.read_text())
+    ]
+    assert hints and set(hints) == {name}

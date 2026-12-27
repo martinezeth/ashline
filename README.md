@@ -21,13 +21,13 @@ You still revoke the keys yourself, in the provider's console. Ashline tells you
 Requires Python 3.11+ and [gitleaks](https://github.com/gitleaks/gitleaks) 8.26 or newer on `PATH`. Older versions miss some encoded keys.
 
 ```bash
-pip install git+https://github.com/martinezeth/ashline
+pipx install git+https://github.com/martinezeth/ashline
 
 # with AWS Secrets Manager support
-pip install 'ashline[aws] @ git+https://github.com/martinezeth/ashline'
+pipx install 'ashline-pkg[aws] @ git+https://github.com/martinezeth/ashline'
 ```
 
-Do not run `pip install ashline`: that name on PyPI belongs to an unrelated project.
+[pipx](https://pipx.pypa.io) keeps Ashline apart from your projects and makes `ashline` available everywhere. The package is called `ashline-pkg`, because `ashline` on PyPI is an unrelated project. Do not run `pip install ashline`.
 
 ## Quickstart
 

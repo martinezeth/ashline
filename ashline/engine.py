@@ -206,7 +206,7 @@ def provider_client(**options: Any) -> httpx.Client:
     raise SweepError(
         f"Cannot connect to the key providers ({failure}). Check the proxy settings, such as "
         "ALL_PROXY, and SSL_CERT_FILE. A SOCKS proxy also needs the socksio package: "
-        "pipx inject ashline socksio"
+        "pipx inject ashline-pkg socksio"
     )
 
 

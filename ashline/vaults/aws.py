@@ -25,7 +25,7 @@ class AWSVault:
             import boto3  # noqa: F401
         except ImportError:
             raise RuntimeError(
-                "boto3 is required for AWS vault. Install with: pip install boto3"
+                "boto3 is required for AWS vault. Install with: pipx inject ashline-pkg boto3"
             )
         self._client: Any = boto3.client("secretsmanager")
 
