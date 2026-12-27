@@ -56,15 +56,23 @@ _PY_LITERAL_RE = re.compile(
      (?P<quote>\"\"\"|\'\'\'|"|')(?P<body>(?:\\.|(?!(?P=quote))[^\\])*)(?P=quote)""",
     re.DOTALL | re.VERBOSE,
 )
+# A regular expression. Elsewhere a slash divides, or starts a comment.
+_JS_REGEX = (
+    r"(?:(?<=[=(,:;!&|?\[{}\n])|(?<=[=(,:;!&|?\[{}]\ )|(?<=\breturn\ ))"
+    r"/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\[\n])+/"
+)
 _JS_LITERAL_RE = re.compile(
     r"""(?P<comment>//[^\n]*|/\*.*?\*/)
+    |(?P<regex>"""
+    + _JS_REGEX
+    + r""")
     |(?P<quote>["'])(?P<body>(?:\\.|(?!(?P=quote))[^\\\n])*)(?P=quote)
     |`(?P<template>(?:\\.|[^\\`])*)`""",
     re.DOTALL | re.VERBOSE,
 )
-_SHELL_LITERAL_RE = re.compile(
-    r"""(?P<comment>(?<!\S)\#[^\n]*)|'(?P<single>[^']*)'|"(?P<double>(?:\\.|[^\\"])*)\"""",
-    re.DOTALL | re.VERBOSE,
+_ANSI_C_STRING_RE = re.compile(r"\$'(?:\\.|[^'\\])*(?:'|\Z)", re.DOTALL)
+_HEREDOC_START_RE = re.compile(
+    r"""<<(?!<)(?P<tabs>-)?[ \t]*(?P<quote>["'\\])?(?P<name>[A-Za-z_][\w.-]*)["']?"""
 )
 _OS_LOOKUP_RE = re.compile(r"\bos\.(environ|getenv)\b")
 _KUBERNETES_SECRET_RE = re.compile(r"^kind:[ \t]*[\"']?Secret\b", re.MULTILINE)
@@ -74,9 +82,12 @@ _ATTRIBUTE_NAME_RE = re.compile(r"(?<![\w:.$-])[\w:-]+(\s*)=\s*$")
 _WORD_END_RE = re.compile(r"[\w:.$-]+$")
 # Tokens that start or end something, in code and in the text of a template literal.
 _JS_CODE_TOKEN_RE = re.compile(
-    r"""//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|[`{}]""", re.DOTALL
+    _JS_REGEX + r"""|//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|[`{}]""", re.DOTALL
 )
 _JS_TEMPLATE_TOKEN_RE = re.compile(r"\\.|`|\$\{", re.DOTALL)
+# What stands around a string that is the name of a property in an object.
+_JS_KEY_START_RE = re.compile(r"[{,]\s*$")
+_JS_KEY_END_RE = re.compile(r"\s*:")
 _BLOCK_SCALAR_RE = re.compile(r"[|>][-+0-9]*\s*(#.*)?$")
 _BY_HAND = "could not be rewritten safely; edit this file by hand"
 
@@ -241,6 +252,8 @@ def _without_literals(content: str) -> str:
         text = m.group(0)
         if m.group("comment"):
             return " " * len(text)
+        if m.group("regex"):
+            return "_" * len(text)
         return text[0] + "_" * (len(text) - 2) + text[-1]
 
     return _JS_LITERAL_RE.sub(blank, content)
@@ -313,6 +326,8 @@ def _rewrite_js(content: str, secret: str, env_var: str, whole: str, jsx: bool) 
             return text
         if m.group("comment"):
             return text.replace(secret, env_var)
+        if m.group("regex"):
+            return text
         template = m.group("template")
         body = m.group("body") if template is None else template
         if body == secret:
@@ -326,30 +341,107 @@ def _rewrite_js(content: str, secret: str, env_var: str, whole: str, jsx: bool) 
         if attribute:
             return "{" + result + "}"
         unclear = unclear or attribute is None
+        if _JS_KEY_START_RE.search(content[max(0, m.start() - 200) : m.start()]) and (
+            _JS_KEY_END_RE.match(content, m.end())
+        ):
+            return f"[{result}]"
         return (" " if content[m.start() - 1 : m.start()].isalnum() else "") + result
 
     result = _JS_LITERAL_RE.sub(repl, content)
     return None if unclear or secret in result else result
 
 
-def _rewrite_shell(content: str, secret: str, env_var: str) -> str:
+def _shell_segments(content: str) -> list[tuple[str, int, int]]:
+    """Split a script into (kind, start, end), so that each part can be quoted the right way.
+
+    "plain" is unquoted, "double" is inside double quotes or a heredoc that expands variables,
+    "single" is a single-quoted string with its quotes. "literal" is anything where a variable is
+    not expanded or cannot be added safely. Only text in $(...) is looked into.
+    """
+    segments: list[tuple[str, int, int]] = []
+    stack = ["plain"]
+    heredocs: list[tuple[str, bool, bool]] = []  # delimiter, quoted, tabs stripped
+    i, size = 0, len(content)
+
+    def add(kind: str, end: int) -> None:
+        nonlocal i
+        if segments and segments[-1][0] == kind and kind != "single":
+            segments[-1] = (kind, segments[-1][1], end)
+        else:
+            segments.append((kind, i, end))
+        i = end
+
+    while i < size:
+        kind, char = stack[-1], content[i]
+        if char == "\\":
+            add(kind, min(i + 2, size))
+        elif content.startswith("$(", i):
+            stack.append("plain")
+            add(kind, i + 2)
+        elif char == "`":
+            end = content.find("`", i + 1)
+            add("literal", end + 1 if end > 0 else size)
+        elif char == '"':
+            if kind == "double":
+                stack.pop()
+            else:
+                stack.append("double")
+            add("plain", i + 1)
+        elif kind == "double":
+            add(kind, i + 1)
+        elif ansi := _ANSI_C_STRING_RE.match(content, i):
+            add("literal", ansi.end())
+        elif char == "'":
+            end = content.find("'", i + 1)
+            add("single" if end > 0 else "literal", end + 1 if end > 0 else size)
+        elif char == "#" and (not i or content[i - 1] in " \t\n;&|("):
+            end = content.find("\n", i)
+            add("comment", end if end > 0 else size)
+        elif heredoc := _HEREDOC_START_RE.match(content, i):
+            name = heredoc.group("name")
+            heredocs.append((name, bool(heredoc.group("quote")), bool(heredoc.group("tabs"))))
+            add(kind, heredoc.end())
+        elif content.startswith("<<<", i):
+            add(kind, i + 3)
+        elif char == "\n" and heredocs:
+            add(kind, i + 1)
+            for name, quoted, tabs in heredocs:
+                indent = r"\t*" if tabs else ""
+                last = re.compile(rf"^{indent}{re.escape(name)}$", re.MULTILINE).search(content, i)
+                add("literal" if quoted else "double", last.end() if last else size)
+            heredocs = []
+        else:
+            if char == "(":
+                stack.append("plain")
+            elif char == ")" and len(stack) > 1:
+                stack.pop()
+            add(kind, i + 1)
+    return segments
+
+
+def _rewrite_shell(content: str, secret: str, env_var: str) -> str | None:
+    """Replace secret everywhere, or return None if one cannot be replaced safely."""
     ref = f"${{{env_var}}}"
-
-    def repl(m: re.Match[str]) -> str:
-        text = m.group(0)
-        if secret not in text:
-            return text
-        if m.group("comment"):
-            return text.replace(secret, env_var)
-        if m.group("single") is None:
-            return text.replace(secret, ref)
-        # Variables do not expand in single quotes: close, splice in "${VAR}", reopen.
-        spliced = text.replace(secret, f"'\"{ref}\"'")
-        return spliced.removeprefix("''").removesuffix("''")
-
-    content = _SHELL_LITERAL_RE.sub(repl, content)
-    content = re.sub(rf"={re.escape(secret)}(?=[\s;]|$)", lambda _m: f'="{ref}"', content)
-    return content.replace(secret, ref)
+    out = []
+    for kind, start, end in _shell_segments(content):
+        text = content[start:end]
+        if secret in text:
+            if kind == "literal":
+                return None
+            if kind == "comment":
+                text = text.replace(secret, env_var)
+            elif kind == "single":
+                # Variables do not expand in single quotes: close, splice in "${VAR}", reopen.
+                spliced = text.replace(secret, f"'\"{ref}\"'")
+                text = spliced.removeprefix("''").removesuffix("''")
+            elif kind == "plain":
+                text = re.sub(
+                    rf"={re.escape(secret)}(?=[\s;]|$)", lambda _m: f'="{ref}"', text
+                )
+            text = text.replace(secret, ref)
+        out.append(text)
+    result = "".join(out)
+    return None if secret in result else result
 
 
 def _in_block_scalar(content: str, line_start: int) -> bool:
@@ -392,6 +484,14 @@ def _rewrite_config(content: str, secret: str, env_var: str, ext: str) -> str:
             rf"""^([ \t]*(?:-[ \t]+)*(?:-[ \t]+|[^\s"'#][^"'#\n]*?:[ \t]+|"[^"\n]*":[ \t]+))"""
             rf"""{value}(?=[ \t]*(?:[ \t]\#.*)?$)""",
             quoted,
+            content,
+            flags=re.MULTILINE,
+        )
+        # The same in a list or map in brackets, on a line that has no quotes to get wrong.
+        content = re.sub(
+            rf"""^([^"'#\n]*?(?:-|:)[ \t]+[\[{{](?:[^"'#\n]*[\[{{,:])?[ \t]*)"""
+            rf"""{value}(?=[ \t]*[,\]}}])""",
+            lambda m: f'{m.group(1)}"{ref}"',
             content,
             flags=re.MULTILINE,
         )
@@ -481,7 +581,8 @@ def _replace_secret_in_content(
         return (content, _BY_HAND) if rewritten is None else (rewritten, None)
 
     if ext in _SHELL_EXTS:
-        return _rewrite_shell(content, secret, env_var), None
+        script = _rewrite_shell(content, secret, env_var)
+        return (content, _BY_HAND) if script is None else (script, None)
 
     if ext in _CONFIG_EXTS:
         was_valid = _parses(content, ext)
@@ -540,6 +641,10 @@ def _ensure_python_import_os(content: str) -> str:
         if not (is_docstring or is_future):
             break
         insert_idx = node.end_lineno or insert_idx
+    if not tree:  # a template, for example
+        for i, line in enumerate(lines, 1):
+            if line.startswith("from __future__"):
+                insert_idx = i
     while insert_idx < len(lines):
         stripped = lines[insert_idx].strip()
         if stripped and not stripped.startswith("#"):
