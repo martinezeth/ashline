@@ -445,3 +445,10 @@ class TestAwsAttribution:
 
     def test_empty_secret_is_dropped(self) -> None:
         assert parse_gitleaks_json([self._entry(1, "", "")]) == []
+
+
+@pytest.mark.parametrize("prefix", ["xoxs-", "xoxo-", "xoxb-", "xoxp-", "xoxa-", "xoxr-"])
+def test_every_slack_token_type_belongs_to_slack(prefix: str) -> None:
+    entry = {"RuleID": "slack-legacy-token", "File": "a.py", "StartLine": 1,
+             "Secret": prefix + fakes.text(30)}
+    assert parse_gitleaks_json([entry])[0].provider == "slack"

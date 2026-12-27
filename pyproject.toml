@@ -14,7 +14,7 @@ authors = [
     { name = "Ethan Martinez" },
 ]
 dependencies = [
-    "typer>=0.9",
+    "typer>=0.15.4",
     "rich>=13.0",
     "httpx>=0.25",
     "cryptography>=41.0",

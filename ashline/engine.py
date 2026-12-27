@@ -165,6 +165,11 @@ def load_signing_key(
     folder = config_dir()
     path = Path(private_key) if private_key else folder / "ashline.pem"
     if not private_key and not path.exists():
+        if (folder / "ashline.pub").exists():
+            raise SweepError(
+                f"{folder} holds ashline.pub but not its private key, ashline.pem. Restore "
+                "ashline.pem, pass --private-key, or replace both with: ashline keygen --force"
+            )
         pem, public_pem = generate_keypair()
         write_private_key(path, pem)
         (folder / "ashline.pub").write_bytes(public_pem)

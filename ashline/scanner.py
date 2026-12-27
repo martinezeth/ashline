@@ -72,6 +72,7 @@ RULE_ID_TO_PROVIDER: dict[str, str] = {
     "slack-user-token": "slack",
     "slack-app-token": "slack",
     "slack-webhook-url": "slack",
+    "slack-legacy-token": "slack",
     "gitlab-pat": "gitlab",
     "gitlab-ptt": "gitlab",
     "gitlab-rrt": "gitlab",
@@ -97,6 +98,8 @@ PREFIX_RULES: list[tuple[str, str]] = [
     ("xoxp-", "slack"),
     ("xoxa-", "slack"),
     ("xoxr-", "slack"),
+    ("xoxs-", "slack"),
+    ("xoxo-", "slack"),
     ("AKIA", "aws"),
     ("ASIA", "aws"),
 ]

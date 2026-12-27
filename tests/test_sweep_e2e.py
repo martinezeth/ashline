@@ -1171,6 +1171,16 @@ class TestSweepIsNotStoppedHalfway:
         result = _sweep(leaky, "--no-verify", "--private-key", str(leaky / "none.pem"))
         assert "none.pem" in result.output.replace("\n", "")
 
+    def test_lone_public_key_is_not_replaced(self, leaky: Path) -> None:
+        folder = Path(os.environ["HOME"]) / ".config" / "ashline"
+        folder.mkdir(parents=True)
+        (folder / "ashline.pub").write_text("mine")
+        result = _sweep(leaky, "--no-verify")
+        assert result.exit_code == 2 and "keygen --force" in result.output
+        assert (folder / "ashline.pub").read_text() == "mine"
+        assert GH in (leaky / "a.py").read_text()
+
+
 @needs_gitleaks
 @respx.mock
 @pytest.mark.parametrize(
