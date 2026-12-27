@@ -269,7 +269,7 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: martinezeth/ashline@v1
         with:
           receipt-path: .ashline/receipt.json
@@ -293,13 +293,14 @@ Most integrations with an outside account or service have not been verified live
 | Scan, built-in rewrite, `.env` vault | Real gitleaks and git on temporary repositories | Not applicable, runs locally |
 | Receipts and `ashline verify` | Real Ed25519 keys, including tampered receipts | Not applicable, runs locally |
 | Local UI server | Real HTTP requests on `127.0.0.1`, including bad `Host`, `Origin` and token. Page behaviour in the browser is checked by hand | Not applicable, runs locally |
-| Deterministic Check: GitHub, Stripe, OpenAI, Anthropic, AWS IAM, Slack | Mocked HTTP replies | No |
+| Deterministic Check: GitHub | Mocked HTTP replies, a real token that worked (reported live) and made-up tokens (refused, so reported revoked). A real token that was then revoked has not been tried | Partly |
+| Deterministic Check: Stripe, OpenAI, Anthropic, AWS IAM, Slack | Mocked HTTP replies | No |
 | LLMs: OpenAI, Anthropic, OpenAI-compatible | Mocked HTTP replies, and real ones from the listed OpenAI and Anthropic models and a small model on Ollama | Yes |
 | LLMs: Gemini, xAI | Mocked HTTP replies | No |
 | 1Password vault | Mocked `op` command | No |
 | AWS Secrets Manager vault | Mocked `boto3` client | No |
 | Exa lookup | Mocked HTTP replies | No |
-| GitHub Action | A static check that inputs are never pasted into its scripts, and a run of its verify script. The `ashline verify` command it runs is tested | No |
+| GitHub Action | Real pull requests in a private repository, with a good, an unverified, a changed and a missing receipt. Pull requests from forks have not been tried | Yes |
 | T3 Code handoff | Mocked `t3` and `ssh` commands. Links are checked as text, not opened | No |
 
 Before you rely on a beta integration, try it with a key or account you can afford to lose.
