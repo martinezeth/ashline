@@ -18,8 +18,8 @@
   </div>
   <div class="repo mono" id="repo"></div>
   <div class="tabs" role="tablist" aria-label="Views">
-    <button class="tab" role="tab" id="tab1" aria-controls="v1" data-view="1">Findings &amp; Diff <kbd>1</kbd></button>
-    <button class="tab" role="tab" id="tab2" aria-controls="v2" data-view="2">Deterministic Check <kbd>2</kbd></button>
+    <button class="tab" role="tab" id="tab1" aria-controls="v1" data-view="1">Findings <kbd>1</kbd></button>
+    <button class="tab" role="tab" id="tab2" aria-controls="v2" data-view="2">Key Check <kbd>2</kbd></button>
     <button class="tab" role="tab" id="tab3" aria-controls="v3" data-view="3">Signed Receipt &amp; PR <kbd>3</kbd></button>
   </div>
   <button class="gate k-wait" id="gate" title="What the PR Gate would report for the current receipt. Click for details."></button>
@@ -32,14 +32,15 @@
   </div>
   <label class="rw" for="rewriter" title="How the replacement code is written. The built-in rewrite uses no AI. An LLM is optional and never sees a detected secret.">
     <span class="t3">Rewriter</span>
-    <select id="rewriter"><option value="">Deterministic (no LLM)</option></select>
+    <select id="rewriter"><option value="">Deterministic (No LLM)</option></select>
   </label>
-  <select class="field" id="customProvider" aria-label="Custom provider" hidden></select>
+  <select class="field" id="customProvider" aria-label="Custom Provider" hidden></select>
   <input class="field" id="baseUrl" aria-label="Base URL" placeholder="http://localhost:11434/v1" spellcheck="false" autocomplete="off" hidden>
-  <input class="field" id="modelId" aria-label="Custom model ID" placeholder="Model ID" spellcheck="false" autocomplete="off" hidden>
+  <input class="field" id="modelId" aria-label="Custom Model ID" placeholder="Model ID" spellcheck="false" autocomplete="off" hidden>
   <div class="grow"></div>
   <button class="btn" id="rescan" title="Run gitleaks again on this repository's commits">Rescan</button>
-  <button class="btn" id="runSweep" title="Plan the rewrite and show it. Nothing is written until you apply it."></button>
+  <button class="btn" id="cancel" title="Drop the preview. Nothing has been written." hidden>Cancel</button>
+  <button class="btn" id="fix"></button>
   <button class="btn" id="runCheck" title="Send each key to its matched provider, to see whether it still works. Read-only."></button>
 </div>
 
@@ -59,9 +60,9 @@
 <footer>
   <span id="foot">Runs only on this computer (127.0.0.1).</span>
   <div class="keys">
-    <span><kbd>J / K</kbd> Next / previous finding</span>
+    <span><kbd>J / K</kbd> Next / Previous Finding</span>
     <span><kbd>V</kbd> Vault</span><span><kbd>M</kbd> Rewriter</span>
-    <span><kbd>S</kbd> Preview sweep</span><span><kbd>C</kbd> Check</span>
+    <span><kbd>S</kbd> Preview Fix</span><span><kbd>C</kbd> Check Old Keys</span>
   </div>
 </footer>
 
@@ -75,20 +76,37 @@
         <label class="f">Label<input class="field" id="t3Label" placeholder="Build server" autocomplete="off"></label>
         <label class="f">Environment ID<input class="field" id="t3EnvId" placeholder="optional, for links" autocomplete="off" spellcheck="false"></label>
       </div>
-      <label class="f" id="t3SshRow">SSH host<input class="field" id="t3Ssh" placeholder="user@host or ssh alias, optional" autocomplete="off" spellcheck="false"></label>
-      <label class="f">Project path on that computer<input class="field" id="t3Project" autocomplete="off" spellcheck="false"></label>
+      <label class="f" id="t3SshRow">SSH Host<input class="field" id="t3Ssh" placeholder="user@host or ssh alias, optional" autocomplete="off" spellcheck="false"></label>
+      <label class="f">Project Path on That Computer<input class="field" id="t3Project" autocomplete="off" spellcheck="false"></label>
       <div class="dest" role="radiogroup" aria-label="Send to">
-        <label class="opt"><input type="radio" name="t3dest" value="new" checked><b>New thread</b><p>Starts in the project folder, or in a new git worktree.</p></label>
-        <label class="opt"><input type="radio" name="t3dest" value="existing"><b>Existing thread</b><p>A busy thread gets the prompt as its next turn.</p></label>
+        <label class="opt"><input type="radio" name="t3dest" value="new" checked><b>New Thread</b><p>Starts in the project folder, or in a new git worktree.</p></label>
+        <label class="opt"><input type="radio" name="t3dest" value="existing"><b>Existing Thread</b><p>A busy thread gets the prompt as its next turn.</p></label>
       </div>
-      <label class="f" id="t3TreeRow">New worktree from (optional)<input class="field" id="t3Tree" placeholder="branch, tag or commit" autocomplete="off" spellcheck="false"><span class="hint">A worktree holds committed work only. Commit the rewrite first, then name that branch.</span></label>
+      <label class="f" id="t3TreeRow">New Worktree From (Optional)<input class="field" id="t3Tree" placeholder="branch, tag or commit" autocomplete="off" spellcheck="false"><span class="hint">A worktree holds committed work only. Commit the rewrite first, then name that branch.</span></label>
       <div id="t3Threads"></div>
     </div>
-    <div class="m-r"><div class="c-head"><b>Prompt</b>Exactly what T3 Code receives<span class="badge" id="t3Badge"></span></div><pre id="t3Prompt" tabindex="0" aria-label="Prompt"></pre></div>
+    <div class="m-r"><div class="c-head"><b>Prompt</b>What T3 Code receives<span class="badge" id="t3Badge"></span></div><pre id="t3Prompt" tabindex="0" aria-label="Prompt"></pre></div>
   </div>
   <div class="m-n" id="t3Note" aria-live="polite"></div>
-  <div class="m-f"><span class="grow"></span><a class="btn" id="t3Link">Open in T3 Code</a><button class="btn" id="t3Copy">Copy prompt</button><button class="btn go" id="t3Send">Send</button></div>
+  <div class="m-f"><span class="grow"></span><a class="btn" id="t3Link">Open in T3 Code</a><button class="btn" id="t3Copy">Copy Prompt</button><button class="btn go" id="t3Send">Send</button></div>
 </dialog>
+<div id="key" popover aria-label="What the Results Mean">
+  <dl>
+    <div><dt class="pass">Revoked</dt><dd>The provider refused the old key in a way that only a dead key gets.</dd></div>
+    <div><dt class="fail">Still Live</dt><dd>The provider accepted the old key. Anyone who has it can use it.</dd></div>
+    <div><dt class="wait">Unknown</dt><dd>The answer does not prove either one, for example a rate limit, a missing permission or no answer. It never counts as revoked.</dd></div>
+  </dl>
+  <details><summary>Exact Rules per Provider</summary>
+    <ul>
+      <li><b>Anthropic, GitHub</b> 401</li>
+      <li><b>OpenAI</b> 401 with invalid_api_key</li>
+      <li><b>Stripe</b> 401 with api_key_expired</li>
+      <li><b>AWS</b> 403 InvalidClientTokenId from every AWS cloud</li>
+      <li><b>Slack</b> ok:false with a dead-token error</li>
+    </ul>
+    <p>Only these replies mean Revoked. A 200 means Still Live (Slack: ok:true). GitHub's 401 counts only if this repository is on github.com.</p>
+  </details>
+</div>
 <div class="sr" id="say" aria-live="polite"></div>
 </body>
 </html>

@@ -510,6 +510,7 @@ def ui(
     vault: str = typer.Option("local", "--vault", help="Vault backend: local, 1password, aws"),
 ) -> None:
     """Open the local web UI. It listens on 127.0.0.1 only."""
+    import threading
     import webbrowser
 
     from ashline.engine import VAULT_NAMES
@@ -532,7 +533,8 @@ def ui(
     console.print(f"Ashline UI: {server.url}", soft_wrap=True)
     console.print("[dim]Only reachable from this computer. Press Ctrl+C to stop.[/dim]")
     if not no_open:
-        webbrowser.open(server.url)
+        # A browser that runs in this terminal blocks until it is closed.
+        threading.Thread(target=webbrowser.open, args=(server.url,), daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:

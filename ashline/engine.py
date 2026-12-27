@@ -360,15 +360,27 @@ class Scan:
         self.commit = get_commit_sha(path)
         self.findings = run_gitleaks(path)
         self.root = git_root(path).resolve()
-        self.in_tree: set[str] = set()
-        self.encoded: set[str] = set()
         for f in self.findings:
             f.file_path = str(self.root / f.file_path)
+        self.in_tree: set[str] = set()
+        self.encoded: set[str] = set()
+        # Where each value is now. A finding holds the line of the commit that leaked it.
+        self.lines: dict[str, int] = {}
+        self.locate()
+
+    def locate(self) -> None:
+        """Look again at which files hold a leaked value now. Commits are not scanned again."""
+        in_tree: set[str] = set()
+        encoded: set[str] = set()
+        for f in self.findings:
             text = self._read(f.file_path)
-            if text is not None and f._raw_value in text:
-                self.in_tree.add(f.handle)
+            index = -1 if text is None else text.find(f._raw_value)
+            if text is not None and index >= 0:
+                in_tree.add(f.handle)
+                self.lines[f.handle] = text.count("\n", 0, index) + 1
             elif self.holds_encoded(f):
-                self.encoded.add(f.handle)
+                encoded.add(f.handle)
+        self.in_tree, self.encoded = in_tree, encoded
         self.find_copies()
 
     def _read(self, file_path: str, searchable_only: bool = False) -> str | None:

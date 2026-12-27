@@ -10,6 +10,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -123,8 +124,8 @@ def request(
     return reply
 
 
-POSTS = ["/api/scan", "/api/guard", "/api/sweep/preview", "/api/sweep/apply", "/api/check",
-         "/api/t3/send"]
+POSTS = ["/api/scan", "/api/guard", "/api/sweep/preview", "/api/sweep/apply",
+         "/api/sweep/cancel", "/api/check", "/api/t3/send"]
 
 
 class TestBinding:
@@ -158,6 +159,9 @@ class TestBinding:
         assert CliRunner().invoke(app, ["ui", str(repo), "--no-open"]).exit_code == 0
         assert opened == []
         assert CliRunner().invoke(app, ["ui", str(repo)]).exit_code == 0
+        for _ in range(100):
+            if not opened:
+                time.sleep(0.01)
         assert len(opened) == 1 and opened[0].startswith("http://127.0.0.1:")
 
     def test_invalid_path(self, tmp_path: Path) -> None:
@@ -241,8 +245,8 @@ class TestPage:
         page = request(server, "GET", "/").text
         script = request(server, "GET", "/static/app.js").text
         assert "Rewriter</span>" in page and "BYO Model" not in page
-        assert 'const DETERMINISTIC = "Deterministic (no LLM)";' in script
-        assert '<option value="">Deterministic (no LLM)</option>' in page
+        assert 'const DETERMINISTIC = "Deterministic (No LLM)";' in script
+        assert '<option value="">Deterministic (No LLM)</option>' in page
         assert 'id="rewriter"' in page and "btnModel" not in page
         # The starting state is the built-in rewrite, and only the user's menu choice changes it.
         assert 'vault: null, provider: "",' in script
@@ -251,9 +255,7 @@ class TestPage:
 
     def test_t3_is_offered_only_as_an_option(self, server: UIServer) -> None:
         script = request(server, "GET", "/static/app.js").text
-        assert 'D.t3_installed ? "" : t3Btn("t3Open", f, "T3 Code (optional)", "quiet")' in script
-        assert script.count('D.t3_installed ? t3Btn(') == 2
-        assert script.count('"Send to T3 Code")') == 2
+        assert script.count("D.t3_installed ? t3Btn(") == script.count("t3Btn(") == 2
         assert '${promptBtn("promptOpen", f)}' in script
 
     def test_each_session_has_its_own_token(self, repo: Path) -> None:
@@ -507,7 +509,7 @@ class TestTrackedVaultFile:
     def test_page_wording(self, server: UIServer) -> None:
         script = request(server, "GET", "/static/app.js").text
         assert script.count("D.vault_file_tracked ?") == 4
-        assert "Kept in .env (local vault)" in script
+        assert "Kept in .env (Local Vault)" in script
         assert "Ashline does not rewrite .env because it is the local vault." in script
 
 
@@ -668,7 +670,7 @@ class TestModelCatalog:
         script = request(server, "GET", "/static/app.js").text
         assert "'<optgroup label=\"' + esc(g.label)" in script
         assert "'<optgroup label=\"Custom / Local\">'" in script
-        assert "Custom model ID (OpenAI-compatible / Ollama / other)..." in script
+        assert "Custom Model ID (OpenAI-Compatible / Ollama / Other)..." in script
         assert '"#rewriter").value = "";' in script
 
     @pytest.mark.parametrize(
@@ -718,3 +720,237 @@ class TestModelCatalog:
         reply = request(server, "POST", "/api/sweep/preview", {**local, "model": ""})
         assert reply.status == 400
         assert {p.name: p.read_bytes() for p in repo.iterdir() if p.is_file()} == before
+
+
+class TestWording:
+    def test_old_names_are_gone(self, server: UIServer) -> None:
+        shown = "".join(request(server, "GET", p).text for p in ("/", "/static/app.js"))
+        for old in ("Blind Sweep", "Run Deterministic Check", "How the result is decided"):
+            assert old not in shown
+        for new in ("Preview Fix", "Apply Fix", "Check Old Keys", "What the Results Mean"):
+            assert new in shown
+
+
+class TestCancel:
+    def test_cancel_drops_the_preview(self, server: UIServer, repo: Path) -> None:
+        before = _files(repo)
+        plan = request(server, "POST", "/api/sweep/preview").json["preview"]["plan_id"]
+        assert request(server, "POST", "/api/sweep/cancel").json["preview"] is None
+        assert request(server, "GET", "/api/state").json["preview"] is None
+        assert request(server, "POST", "/api/sweep/apply", {"plan_id": plan}).status == 409
+        assert _files(repo) == before
+
+
+class TestStateFollowsTheRepository:
+    def _commit(self, repo: Path) -> None:
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-m", "x")
+
+    def test_commit_shown_is_the_scanned_one(self, server: UIServer, repo: Path) -> None:
+        scanned = request(server, "GET", "/api/state").json["commit"]
+        (repo / "new.py").write_text("x = 1\n")
+        self._commit(repo)
+        assert request(server, "GET", "/api/state").json["commit"] == scanned
+        assert request(server, "POST", "/api/scan").json["commit"] != scanned
+
+    def test_line_is_the_current_one(self, server: UIServer, repo: Path) -> None:
+        (repo / "app.py").write_text("#\n" * 10 + (repo / "app.py").read_text())
+        state = request(server, "POST", "/api/scan").json
+        finding = next(f for f in state["findings"] if f["file_path"] == "app.py")
+        assert finding["line"] == 13
+        shown = request(server, "GET", f"/api/t3/prompt?handle={finding['handle']}").json
+        assert "app.py:13" in shown["prompt"]
+
+    def test_file_renamed_after_the_scan(self, server: UIServer, repo: Path) -> None:
+        _git(repo, "mv", "app.py", "moved.py")
+        reply = request(server, "POST", "/api/sweep/preview")
+        assert reply.status == 200
+        assert "moved.py" in {f["file"] for f in reply.json["preview"]["files"]}
+
+    def test_check_notices_a_file_fixed_by_hand(self, server: UIServer, repo: Path) -> None:
+        with respx.mock:
+            respx.get(GITHUB_API).mock(return_value=httpx.Response(200))
+            respx.get(STRIPE_API).mock(return_value=httpx.Response(200))
+            assert request(server, "POST", "/api/check").json["receipt_written"] is False
+        for name in ("app.py", "pay.py", ".env.example"):
+            (repo / name).write_text("x = 1\n")
+        with respx.mock:
+            respx.get(GITHUB_API).mock(return_value=httpx.Response(401))
+            respx.get(STRIPE_API).mock(return_value=STRIPE_DEAD)
+            state = request(server, "POST", "/api/check").json
+        assert state["summary"]["in_working_tree"] == 0 and state["receipt_written"] is True
+        # Ashline never stored these keys, so it must not name an entry for them.
+        assert {f["env_var"] for f in state["findings"]} == {None}
+
+    def test_pending_names_win_after_a_check(self, server: UIServer, repo: Path) -> None:
+        body = {"provider": "openai", "model": "m"}
+        handles = [f["handle"] for f in request(server, "GET", "/api/state").json["findings"]]
+        edits = [{"handle": h, "env_var": "NAMED_BY_AI", "snippet": "x"} for h in handles]
+        with respx.mock:
+            respx.post(LLM_URL).mock(return_value=_model(edits))
+            respx.get(GITHUB_API).mock(return_value=httpx.Response(200))
+            respx.get(STRIPE_API).mock(return_value=httpx.Response(200))
+            request(server, "POST", "/api/sweep/preview", body)
+            state = request(server, "POST", "/api/check").json
+        assert all(f["env_var"].startswith("NAMED_BY_AI") for f in state["findings"])
+
+    def test_vault_in_use_survives_a_reload(
+        self, server: UIServer, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        assert request(server, "GET", "/api/state").json["vault"] == "local"
+        monkeypatch.setattr("ashline.ui.get_vault", lambda name, root: _MemoryVault())
+        request(server, "POST", "/api/sweep/preview", {"vault": "aws"})
+        assert request(server, "GET", "/api/state").json["vault"] == "aws"
+
+    def test_edit_made_while_the_vault_answers_is_kept(
+        self, server: UIServer, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        plan = request(server, "POST", "/api/sweep/preview").json["preview"]["plan_id"]
+        job = server.session.plan.job
+        store = job.store
+
+        def slow() -> None:
+            store()
+            (repo / "app.py").write_text("mine = 1\n")
+
+        monkeypatch.setattr(job, "store", slow)
+        assert request(server, "POST", "/api/sweep/apply", {"plan_id": plan}).status == 409
+        assert (repo / "app.py").read_text() == "mine = 1\n"
+        assert STRIPE in (repo / "pay.py").read_text()
+
+    def test_state_while_a_preview_is_planned(
+        self, server: UIServer, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import ashline.ui
+
+        seen: list[Any] = []
+
+        def rows(*args: Any) -> list[Any]:
+            seen.append(dict(server.session.state()["preview"] or {"files": None}))
+            return []
+
+        monkeypatch.setattr(ashline.ui, "redacted_rows", rows)
+        request(server, "POST", "/api/sweep/preview")
+        assert seen and all("files" in view for view in seen)
+
+
+class _MemoryVault:
+    name = "aws"
+
+    def __init__(self) -> None:
+        self.data: dict[str, str] = {}
+
+    def exists(self, key: str) -> bool:
+        return key in self.data
+
+    def get(self, key: str) -> str | None:
+        return self.data.get(key)
+
+    def put(self, key: str, value: str) -> None:
+        self.data[key] = value
+
+
+class TestNeverStuck:
+    """Leak Guard may hide a part of the page. It must not block the whole page."""
+
+    def test_file_named_after_its_key(self, repo: Path) -> None:
+        (repo / f"{GH}.py").write_text(f'T = "{GH}"\n')
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-m", "x")
+        session = Session(str(repo))
+        assert not session.outbound.contains_secret(json.dumps(session.state()))
+        assert not session.outbound.contains_secret(json.dumps(session.preview({})))
+        assert "SEC-" in session.t3_prompt({})["prompt"]
+
+    def test_allowlisted_value_is_no_longer_a_secret(self, server: UIServer, repo: Path) -> None:
+        (repo / "pay.py").write_text(f'KEY = "{STRIPE}"  # gitleaks:allow\n')
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "--amend", "-m", "x")
+        request(server, "POST", "/api/scan")
+        assert not server.session.outbound.contains_secret(STRIPE)
+        assert server.session.outbound.contains_secret(GH)
+        assert server.session.outbound.contains_secret(MODEL_KEY)
+
+    @pytest.mark.parametrize("placeholder", ["import httpx", "GITHUB_TOKEN", "acme/demo"])
+    def test_placeholder_in_the_vault(
+        self, server: UIServer, repo: Path, placeholder: str
+    ) -> None:
+        plan = request(server, "POST", "/api/sweep/preview").json["preview"]["plan_id"]
+        request(server, "POST", "/api/sweep/apply", {"plan_id": plan})
+        (repo / ".env").write_text((repo / ".env").read_text().replace(GH, placeholder))
+        with respx.mock:
+            respx.get(GITHUB_API).mock(return_value=httpx.Response(401))
+            respx.get(STRIPE_API).mock(return_value=STRIPE_DEAD)
+            assert request(server, "POST", "/api/check").status == 200
+        assert request(server, "GET", "/api/state").status == 200
+
+    def test_rescan_says_why_it_failed(
+        self, server: UIServer, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def fail(path: str) -> None:
+            raise RuntimeError("gitleaks is not installed")
+
+        monkeypatch.setattr("ashline.engine.run_gitleaks", fail)
+        assert "not installed" in request(server, "POST", "/api/scan").json["error"]
+
+    def test_model_request_blocked_by_a_header(
+        self, server: UIServer, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("OPENAI_API_KEY", GH)
+        body = {"provider": "openai", "model": "m"}
+        with respx.mock(assert_all_called=False):
+            llm = respx.post(LLM_URL)
+            shown = request(server, "POST", "/api/sweep/preview", body).json["preview"]["request"]
+        assert not llm.called and shown["blocked"] is True and shown["sent"] is False
+
+
+class TestPorts:
+    def test_port_80_has_no_port_in_its_host(self, repo: Path) -> None:
+        server = UIServer(Session(str(repo)), 0)
+        real = server.server_port
+        thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
+        thread.start()
+        try:
+            server.server_port = 80
+            connection = http.client.HTTPConnection("127.0.0.1", real, timeout=10)
+            connection.request("GET", "/", headers={"Host": "127.0.0.1"})
+            assert connection.getresponse().status == 200
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_port_used_on_all_interfaces(self, repo: Path) -> None:
+        with socket.socket() as busy:
+            busy.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            busy.bind(("0.0.0.0", 0))
+            busy.listen()
+            with pytest.raises(OSError):
+                create_server(Session(str(repo)), busy.getsockname()[1]).server_close()
+
+    def test_browser_in_the_foreground_does_not_block_the_server(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        served = threading.Event()
+        monkeypatch.setattr("webbrowser.open", lambda url: served.wait(5))
+        monkeypatch.setattr(UIServer, "serve_forever", lambda self: served.set())
+        monkeypatch.setattr("ashline.ui.DEFAULT_PORT", 0)
+        started = time.perf_counter()
+        assert CliRunner().invoke(app, ["ui", str(repo)]).exit_code == 0
+        assert time.perf_counter() - started < 4
+
+
+class TestThreadStartsWaiting:
+    def test_prompt_is_not_sent_as_an_answer(
+        self, server: UIServer, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        sent: list[list[str]] = []
+
+        def run(command: list[str], guard: Any, stdin: str = "", timeout: int = 0) -> str:
+            if "list" in command:
+                return '[{"threadId": "t1", "title": "One", "waitingForInput": true}]'
+            sent.append(command)
+            return "{}"
+
+        monkeypatch.setattr(t3, "_run", run)
+        reply = request(server, "POST", "/api/t3/send", {"thread_id": "t1"})
+        assert reply.status == 409 and "waiting" in reply.json["error"] and not sent

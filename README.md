@@ -149,9 +149,9 @@ ashline ui .                 # http://127.0.0.1:4319
 ashline ui . --port 5000 --no-open
 ```
 
-The UI runs the same engine as the CLI: findings and redacted diffs, the Leak Guard request inspector, the Deterministic Check, and the receipt with a preview of the PR comment. A sweep is previewed first, and nothing is written until you apply it.
+The UI runs the same engine as the CLI: findings and redacted diffs, the Leak Guard request inspector, the Deterministic Check (**Check Old Keys**), and the receipt with a preview of the PR comment. **Preview Fix** shows the change, and nothing is written until you click **Apply Fix**.
 
-The **Rewriter** picker always starts on **Deterministic (no LLM)**, even when an API key or `ASHLINE_PROVIDER` is set. You can pick an LLM for messy rewrites. **Copy prompt** gives you a redacted cleanup prompt for any coding agent.
+The **Rewriter** picker always starts on **Deterministic (No LLM)**, even when an API key or `ASHLINE_PROVIDER` is set. You can pick an LLM for messy rewrites. **Copy Prompt** gives you a redacted cleanup prompt for any coding agent.
 
 - It listens on `127.0.0.1` only. If port 4319 is busy, a free port is chosen. A port you pass with `--port` is never swapped.
 - It checks the `Host` header against DNS rebinding, and changes need a same-origin request with a token created for that session.
@@ -160,7 +160,7 @@ The **Rewriter** picker always starts on **Deterministic (no LLM)**, even when a
 
 ## Optional: Send to T3 Code (beta)
 
-Ashline does not need T3 Code. Scan, sweep, verify and the UI all work without it. Without `t3` on `PATH`, the UI leads with **Copy prompt** and shows T3 Code only as a small optional link.
+Ashline does not need T3 Code. Scan, sweep, verify and the UI all work without it. The UI shows **Send to T3 Code** only if `t3` is on `PATH`. **Copy Prompt** is always there.
 
 If you use [T3 Code](https://github.com/pingdotgg/t3code), the UI can hand it a finding. The prompt has handles, file locations, providers, environment variable names and check results. It tells the agent not to read `.env` files or search git history for keys. If Leak Guard finds a detected secret in the prompt, nothing is sent.
 
@@ -200,7 +200,7 @@ ashline sweep . --base-url http://localhost:11434/v1 --model <model-id>
 
 `ASHLINE_BASE_URL` applies to `ASHLINE_PROVIDER` and to `openai-compatible`. If you name another provider with `--provider` or in the UI, its API key goes only to that provider's own server, unless you also pass `--base-url`.
 
-In the UI, the **Rewriter** dropdown starts on **Deterministic (no LLM)**. It lists common models grouped by provider (OpenAI, Anthropic, Google Gemini, xAI), and picking one sets its provider and model ID with no typing. For local servers (Ollama, vLLM) or newer models, choose **Custom model ID (OpenAI-compatible / Ollama / other)...** and enter the provider, base URL if needed, and model ID.
+In the UI, the **Rewriter** dropdown starts on **Deterministic (No LLM)**. It lists common models grouped by provider (OpenAI, Anthropic, Google Gemini, xAI), and picking one sets its provider and model ID with no typing. For local servers (Ollama, vLLM) or newer models, choose **Custom Model ID (OpenAI-Compatible / Ollama / Other)...** and enter the provider, base URL if needed, and model ID.
 
 If the model fails, Ashline falls back to its built-in rewrite.
 

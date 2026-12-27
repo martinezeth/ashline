@@ -7,6 +7,7 @@ response is checked by Leak Guard before it is written.
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import functools
 import hmac
@@ -15,6 +16,7 @@ import json
 import os
 import secrets
 import shutil
+import socket
 import threading
 import time
 from collections.abc import Callable
@@ -48,7 +50,7 @@ from ashline.engine import (
 )
 from ashline.llm import COMMON_MODELS, PROVIDER_DEFAULTS, LLMClient, LLMError
 from ashline.receipt import evaluate_receipt, public_view, render_report
-from ashline.rewriter import read_source
+from ashline.rewriter import read_source, redact_snippet
 from ashline.scanner import Finding, env_var_for
 from ashline.vaults.local import LocalVault, VaultFileError
 from ashline.verifiers import VerifyResult, get_verifier
@@ -134,6 +136,8 @@ class Session:
         self.lock = threading.Lock()
         # Checks every JSON response. Separate from the per-sweep guard on model requests.
         self.outbound = LeakGuard()
+        # Secrets that are not findings: the user's own API keys and replacement keys.
+        self.protected: set[str] = set()
         for names in _KEY_ENVS.values():
             for name in names:
                 self._protect(os.environ.get(name))
@@ -142,13 +146,36 @@ class Session:
     def _protect(self, value: str | None) -> None:
         # Very short values would match ordinary text.
         if value and len(value) >= 8:
+            self.protected.add(value)
             self.outbound.register(value)
+
+    def _protect_new_key(self, value: str | None) -> None:
+        """Keep a vault entry out of the page, unless it is only a placeholder.
+
+        The page names variables, files and the repository. An entry with such a text is not a
+        key, and hiding it would block the whole page.
+        """
+        if not value or len(value) < 8:
+            return
+        guard = LeakGuard()
+        guard.register(value)
+        if guard.contains_secret(json.dumps({**self.state(), "preview": None})):
+            return
+        self._protect(value)
+        for view in (self.plan.view if self.plan else None, self.applied):
+            for file in view["files"] if view else ():
+                if guard.contains_secret("\n".join(row[3] for row in file["rows"])):
+                    file.update(rows=[], withheld=True)
+            if view and guard.contains_secret(json.dumps(view["request"])):
+                view["request"] = {**view["request"], "body": None}
 
     def _rescan(self) -> None:
         scan = Scan(self.path)
-        for f in scan.findings:
-            self.outbound.register(f._raw_value)
-        self.scan = scan
+        # A new guard: a value that is allowlisted by now is not a secret any more.
+        guard = LeakGuard()
+        for value in {*self.protected, *(f._raw_value for f in scan.findings)}:
+            guard.register(value)
+        self.outbound, self.scan = guard, scan
         self.scanned_at = _now()
         self.plan: Plan | None = None
         # The sweep that was applied, or that the last check used.
@@ -164,25 +191,35 @@ class Session:
     def _relative(self, file_path: str) -> str:
         path = Path(file_path)
         root = self.scan.root
-        return str(path.relative_to(root)) if path.is_relative_to(root) else file_path
+        shown = str(path.relative_to(root)) if path.is_relative_to(root) else file_path
+        # A file can be named after the key it holds.
+        return redact_snippet(shown, self.scan.findings)
 
     def _env_vars(self) -> dict[str, str | None]:
         """The variable for each finding, or None for a value not known to be stored."""
-        job = self.job or (self.plan.job if self.plan else None)
-        if job and job.env_vars:
-            return job.env_vars
-        names = entry_names(self.scan.root, self.default_vault)
+        # A pending preview comes first: these are the names it will write.
+        job = self.plan.job if self.plan else self.job
+        known = job.env_vars if job else {}
+        names = entry_names(self.scan.root, self._vault_in_use())
         return {
-            f.handle: names.get(vault_value(f._raw_value))
+            f.handle: known[f.handle]
+            if f.handle in known
+            else names.get(vault_value(f._raw_value))
             or (env_var_for(f) if f.handle in self.scan.in_tree else None)
             for f in self.scan.findings
         }
+
+    def _vault_in_use(self) -> str:
+        """The vault of the pending preview or of the last sweep, so a reload keeps it."""
+        job = self.plan.job if self.plan else self.job
+        return job.vault.name if job else self.default_vault
 
     def _finding(self, f: Finding, env_vars: dict[str, str | None]) -> dict[str, Any]:
         result = self.results.get(f.handle)
         return {
             **f.to_public_dict(),
             "file_path": self._relative(f.file_path),
+            "line": self.scan.lines.get(f.handle, f.line),
             "env_var": env_vars[f.handle],
             "in_working_tree": f.handle in self.scan.in_tree,
             "encoded_in_file": f.handle in self.scan.encoded,
@@ -203,7 +240,7 @@ class Session:
         return {
             "version": __version__,
             "repo": get_repo_name(str(self.scan.root)),
-            "commit": get_commit_sha(self.path),
+            "commit": self.scan.commit,
             "root": str(self.scan.root),
             "scanned_at": self.scanned_at,
             "checked_at": self.checked_at,
@@ -215,7 +252,7 @@ class Session:
                 "revoked": sum(r.old_key_status == "revoked" for r in self.results.values()),
             },
             "vaults": self._vaults(),
-            "default_vault": self.default_vault,
+            "vault": self._vault_in_use(),
             "vault_file_tracked": LocalVault(self.scan.root / ".env").tracked(),
             "providers": self._providers(),
             "model_catalog": self._model_catalog(),
@@ -293,7 +330,10 @@ class Session:
     # --- actions ---
 
     def rescan(self, _data: dict[str, Any]) -> dict[str, Any]:
-        self._rescan()
+        try:
+            self._rescan()
+        except RuntimeError as exc:
+            raise ApiError(500, str(exc)) from None
         return self.state()
 
     def _vault_name(self, data: dict[str, Any]) -> str:
@@ -322,7 +362,7 @@ class Session:
 
     def inspect(self, data: dict[str, Any]) -> dict[str, Any]:
         """Show the request a model would get, without sending it."""
-        job = self._new_job("local")
+        job = self._new_job(self._vault_name(data))
         client = self._client(data, job.guard)
         if client is None or not job.rewritable:
             return {"request": None}
@@ -338,6 +378,8 @@ class Session:
 
     def preview(self, data: dict[str, Any]) -> dict[str, Any]:
         """Plan a sweep and return its redacted diff. Changes no file and no vault."""
+        # Files can have been edited, moved or checked out again since the scan.
+        self.scan.locate()
         job = self._new_job(self._vault_name(data))
         if not job.rewritable:
             raise ApiError(409, "No leaked value is left in the working tree to rewrite.")
@@ -350,6 +392,7 @@ class Session:
 
         request: dict[str, Any] | None = None
         model_error: str | None = None
+        blocked = False
         client = self._client(data, job.guard)
         if client is not None:
             with client:
@@ -357,7 +400,9 @@ class Session:
                     job.ask_model(client)
                 except Exception as exc:
                     model_error = safe_detail(exc)
-                request = self._request_view(client, job, sent=True)
+                    blocked = isinstance(exc, WireLeakError)
+                request = self._request_view(client, job, sent=not blocked)
+                request["blocked"] = request["blocked"] or blocked
 
         try:
             job.assign()
@@ -372,20 +417,29 @@ class Session:
             "request": request,
             "model_error": model_error,
             "requests_blocked": job.guard.wire_secrets_sent,
-            "warnings": [w.replace(str(self.scan.root) + os.sep, "") for w in warnings],
+            "warnings": [
+                redact_snippet(w.replace(str(self.scan.root) + os.sep, ""), self.scan.findings)
+                for w in warnings
+            ],
         }
-        self.plan = Plan(job, rewrites, view)
-        view["plan_id"] = self.plan.id
-        view["files"] = [self._file_diff(path, content) for path, content in rewrites.items()]
+        plan = Plan(job, rewrites, view)
+        view["plan_id"] = plan.id
+        view["files"] = [self._file_diff(plan, *item) for item in rewrites.items()]
+        # Last, because the page can ask for the state at any time.
+        self.plan = plan
         return self.state()
 
-    def _file_diff(self, path: str, content: str) -> dict[str, Any]:
-        assert self.plan is not None
+    def cancel(self, _data: dict[str, Any]) -> dict[str, Any]:
+        """Drop the pending preview."""
+        self.plan = None
+        return self.state()
+
+    def _file_diff(self, plan: Plan, path: str, content: str) -> dict[str, Any]:
         findings = self.scan.findings
-        rows = redacted_rows(path, self.plan.originals[path], content, findings, self.outbound)
+        rows = redacted_rows(path, plan.originals[path], content, findings, self.outbound)
         return {
             "file": self._relative(path),
-            "handles": [f.handle for f in self.plan.job.rewritable if f.file_path == path],
+            "handles": [f.handle for f in plan.job.rewritable if f.file_path == path],
             "rows": rows or [],
             "withheld": rows is None,
         }
@@ -394,11 +448,8 @@ class Session:
         """Store the old values, write the previewed files and sign a receipt."""
         plan = self.plan
         if plan is None or _text(data, "plan_id") != plan.id:
-            raise ApiError(409, "This preview is out of date. Preview the sweep again.")
-        for path, original in plan.originals.items():
-            if not Path(path).is_file() or read_source(Path(path)) != original:
-                self.plan = None
-                raise ApiError(409, "A file changed since the preview. Preview the sweep again.")
+            raise ApiError(409, "This preview is out of date. Preview the fix again.")
+        self._refuse_changed_files(plan)
 
         key = load_signing_key()
         job = plan.job
@@ -409,6 +460,8 @@ class Session:
         except Exception as exc:
             detail = safe_detail(exc)
             raise ApiError(502, f"Vault error, no code was changed: {detail}") from None
+        # A vault can take a while to answer, for example when it asks for a fingerprint.
+        self._refuse_changed_files(plan)
         remaining = {f.handle for f in job.apply(plan.rewrites)}
 
         self.replaced |= {f.handle for f in job.rewritable} - remaining
@@ -422,29 +475,44 @@ class Session:
         job.write_receipt({}, key, "local-dev-key")
         return self.state()
 
+    def _refuse_changed_files(self, plan: Plan) -> None:
+        for path, original in plan.originals.items():
+            if not Path(path).is_file() or read_source(Path(path)) != original:
+                self.plan = None
+                raise ApiError(
+                    409, "A file changed since the preview. No code was changed. Preview again."
+                )
+
     def check(self, data: dict[str, Any]) -> dict[str, Any]:
         """Deterministic Check. Updates the receipt once no secret is left to rewrite."""
         vault = self._vault_name(data)
         if not self.scan.findings:
             raise ApiError(409, "There are no findings to check.")
+        # A key that was replaced by hand since the scan is no longer in the code.
+        self.scan.locate()
+        self.replaced -= self.scan.in_tree
         job = self.job
-        if job is None or job.vault.name != vault:
+        if (
+            job is None
+            or job.vault.name != vault
+            or not all(f.handle in job.env_vars for f in self.scan.findings)
+        ):
             job = self._new_job(vault)
         key = load_signing_key()
-        if not job.env_vars:
-            try:
-                job.assign()
-            except Exception as exc:
-                raise ApiError(502, f"Vault error: {safe_detail(exc)}") from None
+        job.in_tree = self.scan.in_tree
+        try:
+            # Every time: a key that was replaced by hand was never stored under its name.
+            job.assign()
+        except Exception as exc:
+            raise ApiError(502, f"Vault error: {safe_detail(exc)}") from None
 
         log: list[dict[str, Any]] = []
         current: dict[str, str] = {}
         started: dict[int, tuple[float, dict[str, Any]]] = {}
 
         def on_key(f: Finding, old: str, new: str | None) -> None:
-            for part in (new or "").split(":"):
-                self._protect(part)
-            self._protect(new)
+            for part in {new, *(new or "").split(":")}:
+                self._protect_new_key(part)
             current.update(handle=f.handle, old=old.split(":")[0] if f.provider == "aws" else old)
 
         def on_request(request: httpx.Request) -> None:
@@ -478,7 +546,11 @@ class Session:
 
         self.job, self.results, self.check_log = job, results, log
         self.checked_at = _now()
-        still_to_rewrite = [f for f in job.rewritable if f.handle in self.scan.in_tree]
+        still_to_rewrite = [
+            f
+            for f in self.scan.findings
+            if f.handle in self.scan.in_tree and f.file_path != job.vault_file
+        ]
         if not still_to_rewrite:
             job.write_receipt(results, key, "local-dev-key")
         return {**self.state(), "receipt_written": not still_to_rewrite}
@@ -517,7 +589,12 @@ class Session:
             for handle, r in self.results.items()
         }
         return t3.build_prompt(
-            findings, self._env_vars(), statuses, self.outbound, self.scan.root
+            findings,
+            self._env_vars(),
+            statuses,
+            self.outbound,
+            self.scan.root,
+            self.scan.lines,
         )
 
     def t3_environments(self) -> dict[str, Any]:
@@ -537,11 +614,21 @@ class Session:
         """Send the prompt. The text is always built here, never taken from the request."""
         findings = self._chosen(data)
         names = ", ".join(f.handle for f in findings[:3]) + ("..." if len(findings) > 3 else "")
+        target, thread_id = self._target(data), _text(data, "thread_id", 200)
+        if thread_id and target.can_run:
+            t3.check_thread_id(thread_id)
+            # The list in the page can be old, and t3 would deliver the prompt as an answer.
+            with contextlib.suppress(t3.T3Error):
+                for thread in t3.list_threads(target, self.outbound):
+                    if thread["thread_id"] == thread_id and thread["waiting_for_input"]:
+                        raise ApiError(
+                            409, "That thread is waiting for an answer. Answer it in T3 Code first."
+                        )
         return t3.send(
-            self._target(data),
+            target,
             self._t3_prompt(findings),
             self.outbound,
-            thread_id=_text(data, "thread_id", 200),
+            thread_id=thread_id,
             title=f"Ashline: finish cleanup of {names}",
             worktree=_text(data, "worktree", 200),
             repo=t3.github_repo(origin_url(self.path)),
@@ -620,7 +707,10 @@ class _Handler(BaseHTTPRequestHandler):
     def _check_request(self) -> None:
         """DNS rebinding and cross-site request defences."""
         port = self.server.server_port
-        hosts = (f"{HOST}:{port}", f"localhost:{port}")
+        hosts = [f"{HOST}:{port}", f"localhost:{port}"]
+        if port == 80:
+            # Browsers leave out the default port.
+            hosts += [HOST, "localhost"]
         host = self.headers.get_all("Host") or []
         if len(host) != 1 or host[0] not in hosts:
             raise ApiError(403, "Unexpected Host header.")
@@ -670,6 +760,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/api/guard": session.inspect,
             "/api/sweep/preview": session.preview,
             "/api/sweep/apply": session.apply,
+            "/api/sweep/cancel": session.cancel,
             "/api/check": session.check,
             "/api/t3/send": session.t3_send,
         }
@@ -715,9 +806,20 @@ class UIServer(ThreadingHTTPServer):
         pass
 
 
+def _in_use(port: int) -> bool:
+    """macOS lets two programs share a port if one of them listens on every address."""
+    try:
+        socket.create_connection((HOST, port), timeout=1).close()
+    except OSError:
+        return False
+    return True
+
+
 def create_server(session: Session, port: int | None = None) -> UIServer:
     """Listen on 127.0.0.1. A busy port is an error only if the caller chose it."""
     try:
+        if _in_use(port or DEFAULT_PORT):
+            raise OSError(errno.EADDRINUSE, os.strerror(errno.EADDRINUSE))
         return UIServer(session, port or DEFAULT_PORT)
     except OSError as exc:
         if port is not None or exc.errno != errno.EADDRINUSE:

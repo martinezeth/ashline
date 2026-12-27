@@ -13,7 +13,7 @@
 *{box-sizing:border-box;margin:0;padding:0}
 [hidden]{display:none!important}
 html,body{height:100%}
-body{background:var(--bg);color:var(--text);font:13px/1.45 var(--sans);min-width:1240px;display:flex;flex-direction:column;overflow:auto;-webkit-font-smoothing:antialiased;font-feature-settings:"cv11","ss03"}
+body{background:var(--bg);color:var(--text);font:13px/1.45 var(--sans);display:flex;flex-direction:column;overflow:hidden;-webkit-font-smoothing:antialiased;font-feature-settings:"cv11","ss03"}
 button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;text-align:left}
 button:disabled{cursor:default}
 a{color:var(--text);text-decoration:underline;text-decoration-color:rgba(255,255,255,.28);text-underline-offset:3px;transition:text-decoration-color .12s}
@@ -32,9 +32,9 @@ svg{display:block;flex:none}
 /* header */
 header{height:52px;flex:none;display:flex;align-items:center;gap:20px;padding:0 16px;border-bottom:1px solid var(--line);background:var(--panel)}
 .brand{display:flex;align-items:center;gap:8px;font:600 14px var(--mono);letter-spacing:-.02em}
-.repo{display:flex;align-items:center;gap:8px;color:var(--text-2);white-space:nowrap}
+.repo{color:var(--text-2);white-space:nowrap;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .repo b{color:var(--text);font-weight:500}
-.repo i{font-style:normal;color:#5c5c66}
+.repo i{font-style:normal;color:#5c5c66;margin:0 8px}
 .tabs{display:flex;gap:2px;margin-left:auto;align-self:stretch}
 .tab{position:relative;display:flex;align-items:center;gap:8px;padding:0 12px;color:var(--text-2);white-space:nowrap;transition:color .12s}
 .tab:hover{color:var(--text)}
@@ -64,10 +64,8 @@ kbd{font:500 11px/16px var(--mono);min-width:17px;height:17px;padding:0 4px;text
 .grow{flex:1;min-width:0}
 .btn{font-weight:500}
 .btn svg{color:var(--text-2)}
-#runSweep{width:148px;justify-content:center}
-#runCheck{width:210px;justify-content:center;background:#ededef;color:#111114;border-color:#ededef}
-#runCheck svg{color:#111114}
-#runCheck:hover:not(:disabled){background:#fff}
+#fix{min-width:124px;justify-content:center}
+#runCheck{min-width:148px;justify-content:center}
 .btn:disabled{opacity:.55}
 .btn.busy:disabled,.btn.ok:disabled{opacity:1}
 .btn.sm{height:28px;font-size:12px;padding:0 9px}
@@ -151,19 +149,25 @@ table{border-collapse:collapse;width:100%}
 #checks .sub{display:block;margin-top:4px;font-size:12px;line-height:18px;color:var(--text-3);white-space:nowrap}
 .res{display:flex;height:20px;align-items:center;gap:7px;font-weight:500;white-space:nowrap}
 .res .mono{font-size:12.5px;font-weight:500}
-.cols{display:grid;grid-template-columns:minmax(0,1fr) 460px;grid-template-rows:auto minmax(250px,1fr);gap:16px;flex:1 0 auto}
+.cols{display:flex;flex-direction:column;gap:16px;flex:1 0 auto}
 .cols .box{display:flex;flex-direction:column}
-.t-box{grid-column:1/-1}
-@media (max-width:1400px){.cols{grid-template-columns:minmax(0,1fr) 320px}}
 .b-h{height:36px;flex:none;display:flex;align-items:center;gap:10px;padding:0 16px;border-bottom:1px solid var(--line-strong);background:var(--raised)}
 .b-h .t3{font-size:12px}
 .log{flex:1;display:flex;flex-direction:column;font:12px/18px var(--mono);overflow:auto}
 .log div{flex:1 0 34px;display:grid;grid-template-columns:82px 76px 76px 128px 68px 1fr;align-items:center;padding:0 16px;white-space:nowrap;color:var(--text-2);border-bottom:1px solid var(--line)}
 .log div.bad{background:rgba(244,113,127,.13)}
-.rules{flex:1;display:flex;flex-direction:column;overflow:auto}
-.rules div{flex:1 0 auto;display:flex;flex-direction:column;justify-content:center;padding:7px 16px;border-bottom:1px solid var(--line)}
-.rules div:last-child{border:0}
-.rules dt{font-weight:500}.rules dd{color:var(--text-2);font-size:12px}
+.q{width:20px;height:20px;border:1px solid var(--line-strong);border-radius:50%;text-align:center;font:600 12px/18px var(--sans);color:var(--text-2)}
+.q:hover{background:var(--active);color:var(--text)}
+#key{position:fixed;margin:0;width:380px;max-width:calc(100vw - 24px);max-height:calc(100vh - 24px);overflow:auto;padding:14px 16px;border:1px solid var(--line-strong);border-radius:10px;background:#141418;color:var(--text);box-shadow:0 12px 32px rgba(0,0,0,.5);font-size:12.5px}
+#key dl{display:grid;gap:10px}
+#key dt,#key summary,#key b{font-weight:500}
+#key dd,#key details p,#key li{color:var(--text-2)}
+#key details{margin-top:12px;padding-top:10px;border-top:1px solid var(--line)}
+#key summary{cursor:pointer}
+#key ul{list-style:none;margin:8px 0;display:grid;gap:3px}
+#key li b{color:var(--text)}
+.notice{display:flex;gap:10px;padding:10px 16px;border:1px solid var(--wait-line);border-radius:8px;background:var(--wait-bg);color:var(--text-2)}
+.notice svg{margin-top:2px}.notice b{color:var(--text);font-weight:500}
 
 /* view 3 */
 #v3{display:grid;grid-template-columns:minmax(0,45fr) minmax(0,55fr)}
@@ -205,7 +209,6 @@ footer{height:30px;flex:none;border-top:1px solid var(--line);background:var(--p
 footer .keys{margin-left:auto;display:flex;gap:14px}
 footer .keys span{display:flex;align-items:center;gap:5px}
 .d-act{margin-left:auto;display:flex;gap:8px}
-.btn.quiet{background:none;border-color:transparent;color:var(--text-2);font-weight:400}
 .act{display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:8px}
 .act .btn{margin:-4px 0}
 #t3{width:1000px;max-width:calc(100vw - 48px);margin:auto;border:1px solid var(--line-strong);border-radius:12px;background:var(--panel);color:var(--text);box-shadow:0 24px 64px rgba(0,0,0,.6);overflow:visible}
@@ -260,7 +263,6 @@ select.field{font:13px var(--sans);width:100%}
 .btn.main{background:#ededef;color:#111114;border-color:#ededef}
 .btn.main svg{color:#111114}
 .btn.main:hover:not(:disabled){background:#fff}
-#runSweep{width:158px}
 .banner.info{background:#131317;border-color:var(--line-strong)}
 .banner.info strong{color:var(--text)}.banner.info p{color:var(--text-2)}
 .banner.wait{background:#1a150c;border-color:var(--wait-line)}
@@ -278,9 +280,10 @@ select.field{font:13px var(--sans);width:100%}
 .detail{overflow:auto}
 .diff{min-height:220px}
 .d-head{overflow:hidden;white-space:nowrap}
+.d-head>.t2{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.d-act{flex:none}
 .guard{flex:0 0 260px}
 .log div{flex:0 0 34px}
-.rules div{padding:9px 16px}
 .none{padding:14px 16px;color:var(--text-3)}
 #checks td{white-space:normal}
 .md h1{font-size:15px;margin-bottom:8px;overflow-wrap:anywhere}
@@ -289,7 +292,7 @@ select.field{font:13px var(--sans);width:100%}
 .md p{margin-top:8px}
 .ck{white-space:normal;padding:10px 16px;flex:0 0 auto}
 .b500{font-weight:500}
-#w1{width:300px}#w2,#w4{width:210px}#w3{width:190px}
+#w1{width:21%}#w2{width:16%}#w3{width:15%}#w4{width:24%}
 
 /* T3 Code dialog */
 .m-b{height:min(560px,calc(100vh - 220px))}
@@ -320,3 +323,72 @@ select.field{font:13px var(--sans);width:100%}
 .rw select optgroup{color:var(--text-3);font-weight:500}
 #customProvider{width:140px;font:13px var(--sans)}
 .bar:has(#customProvider:not([hidden])) .rw select{width:170px}
+
+/* Smaller windows. The page scrolls as a whole once the panels no longer fit side by side. */
+.btn,.brand,.gate{flex:none}
+@media (max-width:1240px){
+  .diff{grid-template-columns:minmax(0,1fr)}
+  .side-a{border-right:0;border-bottom:1px solid var(--line)}
+  .ln.gap{display:none}
+  footer .keys{display:none}
+}
+@media (max-width:1040px){
+  html,body{height:auto;min-height:100%}
+  body{min-height:100vh;overflow:auto}
+  header{height:auto;flex-wrap:wrap;gap:0 16px;padding:10px 16px 0}
+  .repo{flex:1}
+  .tabs{order:1;width:100%;margin:6px -12px 0;overflow-x:auto;scrollbar-width:none}
+  .tab{height:40px}.tab[aria-selected=true]::after{bottom:0}
+  .bar{position:sticky;top:0;background:var(--bg)}
+  .bar .grow{flex:1 0 100%;height:0;margin-top:-8px}
+  main,#v1,.detail,.side{display:block;overflow:visible}
+  #v1{display:flex;flex-direction:column}
+  /* The list first, then the change, then the steps and the note. */
+  .side{display:contents}
+  .side-h,.item{order:0}.detail{order:1}.steps,.hist{order:2}
+  .detail{margin-top:12px;border-top:1px solid var(--line)}
+  .steps{margin-top:0;border-top:0}
+  .guard{grid-template-columns:minmax(0,1fr);border-bottom:1px solid var(--line)}
+  .g-l{border-right:0;border-bottom:1px solid var(--line)}
+  .g-r pre{max-height:320px}
+  #v2{padding:16px;overflow:visible}
+  #v3{grid-template-columns:minmax(0,1fr)}
+  .rc{border-right:0;border-bottom:1px solid var(--line)}
+  .json{max-height:420px}
+  .pr{overflow:visible}
+  #checks,#checks tbody,#checks tr{display:block}
+  #checks thead,#checks colgroup{display:none}
+  #checks tr{padding:8px 0;border-bottom:1px solid var(--line-strong)}
+  #checks tr:last-child{border-bottom:0}
+  #checks td,#checks td:first-child{display:grid;grid-template-columns:140px minmax(0,1fr);height:auto;padding:7px 16px;border:0}
+  #checks td::before{content:attr(data-label);grid-row:span 2;color:var(--text-3);font-size:12px;line-height:20px}
+  #checks td>*{grid-column:2}
+  #checks .top,#checks .sub,.res{white-space:normal;flex-wrap:wrap;height:auto}
+}
+@media (max-width:760px){
+  .bar .sel,.bar .rw{flex:1 1 100%;min-width:0}
+  #btnVault{width:100%}
+  .bar .rw select{width:auto;max-width:none;flex:1;min-width:0}
+  .bar .grow{display:none}
+  .bar .btn{flex:1 1 40%;justify-content:center}
+  .bar .field{flex:1 1 40%}
+  .banner{flex-wrap:wrap}
+  .banner strong{white-space:normal}
+  .d-head{height:auto;flex-wrap:wrap;padding:10px 16px;white-space:normal}
+  .d-act{margin-left:0}
+  .c-head,.p-h,.ck-h{height:auto;min-height:34px;padding-top:6px;padding-bottom:6px;flex-wrap:wrap;white-space:normal}
+  .v-head{display:block}
+  #checks td,#checks td:first-child{grid-template-columns:104px minmax(0,1fr)}
+  .md{overflow-x:auto}
+  footer{height:auto;padding:8px 16px;white-space:normal}
+}
+@media (max-width:860px){
+  #t3{max-width:calc(100vw - 24px)}
+  .m-b{grid-template-columns:minmax(0,1fr);height:min(560px,calc(100vh - 240px));overflow:auto;grid-auto-rows:max-content}
+  .m-l{border-right:0;overflow:visible}
+  .m-r{border-top:1px solid var(--line)}
+  .m-r pre{flex:none;max-height:260px}
+  .m-r .c-head{flex:none}
+  .m-r .c-head,.m-f{height:auto;flex-wrap:wrap;padding-top:8px;padding-bottom:8px}
+  .m-f .grow{display:none}.m-f .btn{flex:1}
+}
