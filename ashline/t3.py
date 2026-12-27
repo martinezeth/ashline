@@ -35,6 +35,15 @@ _LIST_TIMEOUT = 30
 # Starting a thread can create a git worktree first.
 _SEND_TIMEOUT = 120
 
+# What t3 says about a project that cannot be used, and what the user can do about it.
+_PROJECT_PROBLEMS = {
+    "No T3 Code project matches": "Add this folder as a project in T3 Code first, then retry.",
+    "the project has no default model": (
+        "This T3 Code project has no default model. Choose a default model for it in T3 Code, "
+        "then retry."
+    ),
+}
+
 _THREAD_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._-]{0,199}")
 _ENVIRONMENT_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._-]{0,199}")
 _SSH_HOST_RE = re.compile(r"(?:[A-Za-z0-9_][A-Za-z0-9_.-]*@)?[A-Za-z0-9][A-Za-z0-9_.:-]*")
@@ -175,6 +184,9 @@ def _run(
         if not detail or guard.contains_secret(result.stderr):
             detail = f"exit code {result.returncode}"
         failure = f"{program} failed: {detail}"
+        for text, advice in _PROJECT_PROBLEMS.items():
+            if text in " ".join(result.stderr.split()):
+                failure = advice
     # Raised here so no subprocess exception, which holds the prompt, is chained.
     raise T3Error(failure)
 

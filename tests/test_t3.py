@@ -262,6 +262,18 @@ class TestFallback:
         self._assert_fallback(result)
         assert "No running T3 Code server" in result["reason"]
 
+    @pytest.mark.parametrize(("stderr", "advice"), [
+        ("No T3 Code project matches '/x'. Pass a project id", "Add this folder as a project"),
+        ("Pass modelSelection: the project has no default model.", "Choose a default model"),
+    ])
+    def test_project_problems_say_what_to_do(
+        self, run: FakeRun, guard: LeakGuard, stderr: str, advice: str
+    ) -> None:
+        run.returncode, run.stderr = 1, stderr
+        result = t3.send(t3.Target(), PROMPT, guard)
+        assert result["sent"] is False and advice in result["reason"]
+        assert "modelSelection" not in result["reason"]
+
     def test_timeout_warns_about_duplicates(self, run: FakeRun, guard: LeakGuard) -> None:
         run.error = subprocess.TimeoutExpired(["t3"], 1)
         result = t3.send(t3.Target(), PROMPT, guard)
