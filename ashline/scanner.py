@@ -93,7 +93,9 @@ PREFIX_RULES: list[tuple[str, str]] = [
     ("pk_test_", "stripe"),
     ("sk-ant-", "anthropic"),
     ("sk-proj-", "openai"),
-    ("sk-", "openai"),
+    ("sk-svcacct-", "openai"),
+    ("sk-admin-", "openai"),
+    ("sk-or-", "openrouter"),
     ("xoxb-", "slack"),
     ("xoxp-", "slack"),
     ("xoxa-", "slack"),
@@ -169,7 +171,9 @@ def _identify_provider_from_prefix(secret: str) -> str | None:
     for prefix, provider in PREFIX_RULES:
         if secret.startswith(prefix):
             return provider
-    return None
+    # "sk-" alone is not enough: DeepSeek and others use it too, and a key must not be sent to
+    # another company. Every older OpenAI key holds this marker.
+    return "openai" if secret.startswith("sk-") and "T3BlbkFJ" in secret else None
 
 
 def _derive_provider(rule_id: str, secret: str = "") -> str:
@@ -361,8 +365,10 @@ def run_gitleaks(
     # Always the root: gitleaks looks for .gitleaks.toml only in the folder it is given.
     root = git_root(path)
 
-    with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as tmp:
-        report_path = tmp.name
+    # The report holds every raw secret, and gitleaks lets all users read it. Only this user can
+    # open the folder it is in.
+    folder = tempfile.mkdtemp(prefix="ashline-")
+    report_path = os.path.join(folder, "report.json")
 
     try:
         if staged:
@@ -414,10 +420,10 @@ def run_gitleaks(
         if not report.exists() or report.stat().st_size == 0:
             return []
 
-        raw = report.read_text()
+        raw = report.read_text(encoding="utf-8")
         if not raw.strip():
             return []
 
         return parse_gitleaks_json(_without_merge_repeats(json.loads(raw), root))
     finally:
-        Path(report_path).unlink(missing_ok=True)
+        shutil.rmtree(folder, ignore_errors=True)

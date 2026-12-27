@@ -4,6 +4,8 @@ import json
 import os
 import shutil
 import subprocess
+from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -452,3 +454,38 @@ def test_every_slack_token_type_belongs_to_slack(prefix: str) -> None:
     entry = {"RuleID": "slack-legacy-token", "File": "a.py", "StartLine": 1,
              "Secret": prefix + fakes.text(30)}
     assert parse_gitleaks_json([entry])[0].provider == "slack"
+
+
+@pytest.mark.parametrize(
+    ("key", "provider"),
+    [
+        ("sk-" + "or-v1-" + "0f" * 32, "openrouter"),
+        ("sk-" + "0f" * 16, "generic"),  # DeepSeek and others
+        ("sk-" + "proj-" + "aB3" * 16, "openai"),
+        ("sk-" + "svcacct-" + "aB3" * 16, "openai"),
+        ("sk-" + "aB3" * 7 + "T3Blbk" + "FJ" + "aB3" * 7, "openai"),
+    ],
+)
+def test_only_openai_keys_are_sent_to_openai(key: str, provider: str) -> None:
+    entry = {"RuleID": "generic-api-key", "File": "a.py", "StartLine": 1, "Secret": key}
+    assert parse_gitleaks_json([entry])[0].provider == provider
+
+
+@pytest.mark.skipif(not shutil.which("gitleaks"), reason="needs gitleaks")
+def test_other_users_cannot_read_the_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    real = subprocess.run
+    modes = []
+
+    def run(cmd: list[str], **kwargs: Any) -> Any:
+        result = real(cmd, **kwargs)
+        if "--report-path" in cmd:
+            folder = Path(cmd[cmd.index("--report-path") + 1]).parent
+            modes.append(folder.stat().st_mode & 0o777)
+        return result
+
+    monkeypatch.setattr("ashline.scanner.subprocess.run", run)
+    run_gitleaks(str(tmp_path))
+    assert modes == [0o700]
