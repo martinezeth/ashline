@@ -520,7 +520,8 @@ class Sweep:
 
     def _vault_entry(self, finding: Finding) -> str | None:
         name = self.env_vars[finding.handle]
-        return self.vault.get(name) if name else None
+        # An empty entry is waiting for its new key. It is not a key to check.
+        return (self.vault.get(name) or None) if name else None
 
     def check(
         self,

@@ -1142,6 +1142,13 @@ class TestSweepIsNotStoppedHalfway:
         # Without the check nothing is sent, so the proxy does not matter.
         assert _sweep(leaky, "--no-verify").exit_code == 0
 
+    def test_model_name_alone_does_not_turn_a_model_on(
+        self, leaky: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("ASHLINE_MODEL", "some-model")
+        assert _sweep(leaky, "--no-verify").exit_code == 0
+        assert GH not in (leaky / "a.py").read_text()
+
     def test_linked_gitignore_is_refused_first(self, leaky: Path) -> None:
         (leaky / "rules").write_text("*.log\n")
         (leaky / ".gitignore").symlink_to("rules")
@@ -1171,8 +1178,10 @@ class TestSweepIsNotStoppedHalfway:
     [
         (f'GITHUB_TOKEN="{GH2}" # new', "live", True),
         (f"GITHUB_TOKEN='{GH2}'  # new", "live", True),
+        ("GITHUB_TOKEN=", "unknown", True),
+        ('GITHUB_TOKEN=""', "unknown", True),
     ],
-    ids=["double quotes", "single quotes"],
+    ids=["double quotes", "single quotes", "empty", "empty quotes"],
 )
 def test_replacement_key_is_read_like_a_loader_would(
     repo: Path, line: str, new_status: str, verified: bool
@@ -1190,6 +1199,27 @@ def test_replacement_key_is_read_like_a_loader_would(
     finding = _receipt(repo)["findings"][0]
     assert (finding["old_key_status"], finding["new_key_status"]) == ("revoked", new_status)
     assert finding["agent_claim_verified"] is verified
+
+
+@needs_gitleaks
+def test_scan_table_shows_whole_paths(repo: Path) -> None:
+    name = "services/payments/internal/configuration/production/credentials_loader.py"
+    (repo / name).parent.mkdir(parents=True)
+    (repo / name).write_text(f'k = "{GH}"\n')
+    _commit(repo)
+    output = runner.invoke(app, ["scan", str(repo)]).output
+    column = [row.split("│")[3].strip() for row in output.splitlines() if row.count("│") == 6]
+    assert "".join(column) == name
+
+
+def test_verify_report_in_a_new_or_unusable_folder(tmp_path: Path) -> None:
+    receipt, pub = _signed(tmp_path)
+    args = ["verify", "--receipt", str(receipt), "--pubkey", str(pub), "--report"]
+    result = runner.invoke(app, [*args, str(tmp_path / "new" / "r.md")])
+    assert result.exit_code == 0 and (tmp_path / "new" / "r.md").exists()
+    result = runner.invoke(app, [*args, str(receipt / "r.md")])
+    assert result.exit_code == 1 and isinstance(result.exception, SystemExit)
+    assert "verification: PASS" in result.output and "report" in result.output
 
 
 def test_keygen_has_no_key_id_option(tmp_path: Path) -> None:

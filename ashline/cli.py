@@ -87,7 +87,8 @@ def scan(
     table = Table(title="Leaked Secrets Found")
     table.add_column("Handle", style="bold")
     table.add_column("Provider")
-    table.add_column("File")
+    # Folded, not cut off: in a CI log this is the only place that names the file.
+    table.add_column("File", overflow="fold")
     table.add_column("Line")
     table.add_column("Fingerprint")
 
@@ -326,8 +327,15 @@ def verify(
         receipt_path, pub_path, fail_on_unverified, "" if pubkey else " (pass --pubkey)"
     )
 
+    report_failed = False
     if report:
-        Path(report).write_text(render_report(receipt, signature, errors), encoding="utf-8")
+        try:
+            Path(report).parent.mkdir(parents=True, exist_ok=True)
+            Path(report).write_text(render_report(receipt, signature, errors), encoding="utf-8")
+        except OSError as exc:
+            # Shown on stderr, so that --json output stays valid. The verdict still follows.
+            report_failed = True
+            typer.echo(f"Error: cannot write the report ({type(exc).__name__}): {report}", err=True)
 
     if as_json:
         _print_json(
@@ -339,7 +347,7 @@ def verify(
                 "receipt": public_view(receipt) if receipt and signature == "valid" else None,
             }
         )
-        raise typer.Exit(1 if errors else 0)
+        raise typer.Exit(1 if errors or report_failed else 0)
 
     if errors or receipt is None:
         console.print("[red]Receipt verification: FAIL[/red]")
@@ -353,6 +361,8 @@ def verify(
     console.print(f"  Receipt ID: {escape(str(receipt.get('receipt_id')))}")
     console.print(f"  Leak Guard blocked requests: {receipt.get('wire_secrets_sent')}")
     console.print(f"  Findings: {len(receipt['findings'])} (all old keys revoked)")
+    if report_failed:
+        raise typer.Exit(1)
 
 
 @app.command()

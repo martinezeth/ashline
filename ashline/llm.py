@@ -132,7 +132,10 @@ def _env(name: str) -> str | None:
 def llm_requested(
     provider: str | None = None, model: str | None = None, base_url: str | None = None
 ) -> bool:
-    """True when the user enabled a BYO LLM through a flag or an ASHLINE_* variable."""
+    """True when the user enabled a BYO LLM through a flag or an ASHLINE_* variable.
+
+    ASHLINE_MODEL alone does not count: it only says which model to use once one is turned on.
+    """
     return any(
         (v or "").strip()
         for v in (
@@ -140,7 +143,6 @@ def llm_requested(
             model,
             base_url,
             os.environ.get("ASHLINE_PROVIDER"),
-            os.environ.get("ASHLINE_MODEL"),
             os.environ.get("ASHLINE_BASE_URL"),
         )
     )
