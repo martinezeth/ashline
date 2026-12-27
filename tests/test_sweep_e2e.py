@@ -866,14 +866,14 @@ class TestTrackedVaultFile:
         assert isinstance(result.exception, SystemExit)
         assert (repo / "a.py").read_text() == self.SOURCE
 
-    def test_undecodable_file(self, repo: Path) -> None:
+    def test_vault_file_in_another_encoding(self, repo: Path) -> None:
         (repo / "a.py").write_text(self.SOURCE)
         _commit(repo)
         (repo / ".env").write_bytes(b"A=\xff\n")
         result = _sweep(repo, "--no-verify")
-        assert result.exit_code == 2 and "Vault error: UnicodeDecodeError" in result.output
-        assert isinstance(result.exception, SystemExit)
-        assert (repo / "a.py").read_text() == self.SOURCE
+        assert result.exit_code == 0
+        assert (repo / ".env").read_bytes().startswith(b"A=\xff\nGITHUB_TOKEN=")
+        assert GH not in (repo / "a.py").read_text()
 
     def test_dotenv_in_a_subdirectory_is_not_the_vault(self, repo: Path) -> None:
         (repo / "sub").mkdir()

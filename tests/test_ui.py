@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import http.client
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -475,10 +476,12 @@ class TestTrackedVaultFile:
         reply = request(server, "POST", "/api/sweep/preview")
         assert reply.status == 409 and "symbolic link" in reply.json["error"]
 
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root can read any file")
     def test_unreadable_vault_is_a_vault_error(self, server: UIServer, repo: Path) -> None:
-        (repo / ".env").write_bytes(b"A=\xff\n")
+        (repo / ".env").write_text("A=1\n")
+        (repo / ".env").chmod(0)
         reply = request(server, "POST", "/api/sweep/preview")
-        assert reply.status == 502 and reply.json["error"] == "Vault error: UnicodeDecodeError"
+        assert reply.status == 502 and reply.json["error"] == "Vault error: PermissionError"
 
     def test_other_vaults_are_unaffected(
         self, server: UIServer, repo: Path, monkeypatch: pytest.MonkeyPatch

@@ -473,9 +473,10 @@ class TestLocalVaultAndGit:
         (tmp_path / "x").write_text("PORT=8080\n")
         (repo / ".env").symlink_to(tmp_path / "x")
         monkeypatch.setattr(LocalVault, "check_writable", lambda self: None)
-        with pytest.raises(OSError):
-            LocalVault(env_path=repo / ".env").put("K", VALUE)
+        LocalVault(env_path=repo / ".env").put("K", VALUE)
+        # The link is replaced, so nothing is written to the file it points to.
         assert (tmp_path / "x").read_text() == "PORT=8080\n"
+        assert not (repo / ".env").is_symlink()
 
     def test_directory(self, repo: Path) -> None:
         from ashline.vaults.local import LocalVault
@@ -537,3 +538,47 @@ class TestLocalVaultAndGit:
 
         monkeypatch.setattr(subprocess, "run", missing)
         assert vault.tracked() is True
+
+
+class TestLocalVaultKeepsTheFile:
+    def test_other_bytes_are_untouched(self, tmp_path: Path) -> None:
+        from ashline.vaults.local import LocalVault
+
+        env = tmp_path / ".env"
+        env.write_bytes(b"A=caf\xe9\r\nB=\"x\x0cy\"\r\nK=old\r\n")
+        (tmp_path / ".gitignore").write_bytes(b"a\r\nb")
+        vault = LocalVault(env_path=env)
+        vault.put("K", "new")
+        vault.put("N", "1")
+        assert env.read_bytes() == b"A=caf\xe9\r\nB=\"x\x0cy\"\r\nK=new\r\nN=1\r\n"
+        assert (tmp_path / ".gitignore").read_bytes() == b"a\r\nb\r\n.env\r\n"
+        assert vault.get("N") == "1"
+
+    def test_full_disk_loses_nothing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from ashline.vaults.local import LocalVault
+
+        env = tmp_path / ".env"
+        env.write_text("A=1\n")
+
+        def full(fd: int) -> None:
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr("ashline.vaults.local.os.fsync", full)
+        with pytest.raises(OSError):
+            LocalVault(env_path=env).put("K", "v")
+        assert env.read_text() == "A=1\n"
+        assert sorted(p.name for p in tmp_path.iterdir()) == [".env", ".gitignore"]
+
+    def test_tracked_file_in_other_case(self, tmp_path: Path) -> None:
+        from ashline.vaults.local import LocalVault, VaultFileError
+
+        (tmp_path / ".ENV").write_text("A=1\n")
+        if not (tmp_path / ".env").exists():
+            pytest.skip("this file system tells upper and lower case apart")
+        subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+        subprocess.run(["git", "-C", str(tmp_path), "add", "-f", ".ENV"], check=True)
+        with pytest.raises(VaultFileError, match="tracked by git"):
+            LocalVault(env_path=tmp_path / ".env").put("K", "v")
+        assert (tmp_path / ".ENV").read_text() == "A=1\n"

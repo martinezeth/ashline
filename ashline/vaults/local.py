@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import os
 import re
+import secrets
 import shlex
 import subprocess
-from contextlib import suppress
 from pathlib import Path
 
 _NEEDS_QUOTING = re.compile(r"[\s\"'#\\$`]")
@@ -37,6 +37,40 @@ def _parse_value(text: str) -> str:
     return re.split(r"\s#", text, maxsplit=1)[0].rstrip()
 
 
+def _read(path: Path) -> str:
+    """The file's text. _replace writes every byte back as it was, whatever the encoding."""
+    return path.read_bytes().decode("utf-8", "surrogateescape") if path.is_file() else ""
+
+
+def _with_line(text: str, line: str) -> str:
+    """text with line added at the end, in the line ending it already uses."""
+    newline = "\r\n" if "\r\n" in text else "\n"
+    return text + (newline if text and not text.endswith("\n") else "") + line + newline
+
+
+def _replace(path: Path, text: str) -> None:
+    """Write a private file in one step, so that a full disk or a crash never leaves half of it."""
+    temporary = path.with_name(f"{path.name}.{secrets.token_hex(8)}")
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(text.encode("utf-8", "surrogateescape"))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _name_on_disk(path: Path) -> str:
+    """The name git knows the file by. On macOS and Windows .env also opens a file named .ENV."""
+    if path.exists():
+        names = os.listdir(path.parent)
+        if path.name not in names:
+            return next((n for n in names if n.lower() == path.name.lower()), path.name)
+    return path.name
+
+
 class VaultFileError(RuntimeError):
     """The vault file is not a safe place for a secret. The message never contains a secret."""
 
@@ -51,7 +85,7 @@ def _git_path(path: Path) -> str | None:
     try:
         result = subprocess.run(
             ["git", "-C", str(path.parent), "ls-files", "-z", "--full-name", "--error-unmatch",
-             "--", path.name],
+             "--", _name_on_disk(path)],
             env={**os.environ, "LC_ALL": "C", "GIT_LITERAL_PATHSPECS": "1"},
             capture_output=True,
             text=True,
@@ -147,16 +181,13 @@ class LocalVault:
             return
         name = self._env_path.name
         gitignore = self._gitignore
-        entries: list[str] = []
-        if gitignore.exists():
-            entries = gitignore.read_text().splitlines()
+        text = _read(gitignore)
         # A later rule such as "!.env" can undo an existing entry; the last match wins.
-        if name not in entries or self._is_unignored():
-            entries.append(name)
-            gitignore.write_text("\n".join(entries) + "\n")
+        if name not in text.splitlines() or self._is_unignored():
+            gitignore.write_bytes(_with_line(text, name).encode("utf-8", "surrogateescape"))
 
     def _lines(self) -> list[str]:
-        return self._env_path.read_text().splitlines() if self._env_path.is_file() else []
+        return _read(self._env_path).split("\n")
 
     def put(self, key: str, value: str) -> None:
         self.check_writable()
@@ -166,19 +197,12 @@ class LocalVault:
         for i, line in enumerate(lines):
             m = _LINE_RE.match(line)
             if m and m.group(1) == key:
-                lines[i] = new_line
+                lines[i] = new_line + ("\r" if line.endswith("\r") else "")
+                text = "\n".join(lines)
                 break
         else:
-            lines.append(new_line)
-        # O_NOFOLLOW: the file may have become a symbolic link since check_writable().
-        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
-        # A newly created file is owner-only from the start; an existing file becomes so.
-        fd = os.open(self._env_path, flags, 0o600)
-        with os.fdopen(fd, "w") as handle:
-            # The file is already truncated, so a filesystem without modes must not stop the write.
-            with suppress(OSError):
-                os.chmod(fd if os.chmod in os.supports_fd else self._env_path, 0o600)
-            handle.write("\n".join(lines) + "\n")
+            text = _with_line("\n".join(lines), new_line)
+        _replace(self._env_path, text)
 
     def _entries(self) -> dict[str, str]:
         matches = (_LINE_RE.match(line) for line in self._lines())
