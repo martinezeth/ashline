@@ -125,6 +125,13 @@ _PLAIN_GIT_OUTPUT = {
     "diff.mnemonicPrefix": "false",
     "format.pretty": "medium",
 }
+# git log -p says nothing about merge commits, so a key typed while resolving a conflict would be
+# missed. This shows what each merge changed compared with the branch it was made on.
+_SHOW_MERGES = "--diff-merges=first-parent"
+# What gitleaks passes to git log by itself. Its --log-opts replaces these.
+_FULL_HISTORY = "--full-history --all --diff-filter=tuxdb"
+# Set here because older versions of gitleaks do not decode base64 and hex unless told to.
+_DECODE_DEPTH = "--max-decode-depth=5"
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 # Any code other than 0, 1 or 126, which gitleaks uses for its own purposes.
 _LEAKS_EXIT_CODE = 10
@@ -295,9 +302,19 @@ def _find_gitleaks() -> str:
     )
 
 
-def _gitleaks_env() -> dict[str, str]:
+def _git_lines(root: Path, *args: str) -> list[str]:
+    result = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
+    return result.stdout.split() if result.returncode == 0 else []
+
+
+def _gitleaks_env(root: Path) -> dict[str, str]:
     """The environment, with git settings that keep its output in the format gitleaks reads."""
     env = dict(os.environ)
+    # A file marked "-diff" or "binary" in .gitattributes would be left out of the diffs. Reading
+    # the attributes from an empty tree turns that off, and real binary files are still skipped.
+    empty_tree = _git_lines(root, "hash-object", "-t", "tree", os.devnull)
+    if empty_tree:
+        env["GIT_ATTR_SOURCE"] = empty_tree[0]
     count = int(env.get("GIT_CONFIG_COUNT") or 0)
     for i, (name, value) in enumerate(_PLAIN_GIT_OUTPUT.items(), start=count):
         env[f"GIT_CONFIG_KEY_{i}"] = name
@@ -312,6 +329,24 @@ def _head_has_content(root: Path) -> bool:
         ["git", "-C", str(root), "grep", "-a", "-q", "-e", "", "HEAD"], capture_output=True
     )
     return result.returncode == 0
+
+
+def _without_merge_repeats(entries: list[dict[str, Any]], root: Path) -> list[dict[str, Any]]:
+    """Drop what a merge commit only brought in from a commit that is reported itself."""
+
+    def leak(entry: dict[str, Any]) -> tuple[Any, Any]:
+        return entry.get("File"), entry.get("Secret")
+
+    merges = set(_git_lines(root, "rev-list", "--merges", "--all", "HEAD")) if entries else set()
+    seen = {leak(e) for e in entries if e.get("Commit") not in merges}
+    kept = []
+    for entry in entries:
+        if entry.get("Commit") in merges:
+            if leak(entry) in seen:
+                continue
+            seen.add(leak(entry))
+        kept.append(entry)
+    return kept
 
 
 def run_gitleaks(
@@ -352,11 +387,11 @@ def run_gitleaks(
                 report_path,
                 "--no-banner",
             ]
-            if log_opts is not None:
-                cmd.append(f"--log-opts={log_opts}")
+            chosen = _FULL_HISTORY if log_opts is None else log_opts
+            cmd.append(f"--log-opts={_SHOW_MERGES} {chosen}")
 
-        cmd.append(f"--exit-code={_LEAKS_EXIT_CODE}")
-        result = subprocess.run(cmd, capture_output=True, text=True, env=_gitleaks_env())
+        cmd += [_DECODE_DEPTH, f"--exit-code={_LEAKS_EXIT_CODE}"]
+        result = subprocess.run(cmd, capture_output=True, text=True, env=_gitleaks_env(root))
 
         # gitleaks can log a fatal scan error and still exit 0, so check both. Treating a
         # failed scan as a clean one would be a false all-clear.
@@ -380,6 +415,6 @@ def run_gitleaks(
         if not raw.strip():
             return []
 
-        return parse_gitleaks_json(raw)
+        return parse_gitleaks_json(_without_merge_repeats(json.loads(raw), root))
     finally:
         Path(report_path).unlink(missing_ok=True)

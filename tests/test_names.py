@@ -5,8 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from ashline.names import EntryNames
 
+from ashline.names import EntryNames
 from tests import fakes
 
 SECRET, OTHER = fakes.github(1), fakes.github(2)

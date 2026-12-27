@@ -18,7 +18,7 @@ You still revoke the keys yourself, in the provider's console. Ashline tells you
 
 ## Install
 
-Requires Python 3.11+ and [gitleaks](https://github.com/gitleaks/gitleaks) 8.x on `PATH`.
+Requires Python 3.11+ and [gitleaks](https://github.com/gitleaks/gitleaks) 8.26 or newer on `PATH`. Older versions miss some encoded keys.
 
 ```bash
 pip install git+https://github.com/martinezeth/ashline
@@ -80,7 +80,7 @@ flowchart LR
   G --> H[PR Gate]
 ```
 
-- **Scan.** gitleaks reads all of the repository's commits, with the `.gitleaks.toml` in its root if there is one, even when you pass a subfolder. Uncommitted changes are not scanned, except staged ones with `scan --staged`.
+- **Scan.** gitleaks reads all of the repository's commits, with the `.gitleaks.toml` in its root if there is one, even when you pass a subfolder. That includes keys typed while resolving a merge, and files that `.gitattributes` hides from diffs. Uncommitted changes are not scanned, except staged ones with `scan --staged`.
 - **Locate.** Each value is then looked for in every tracked file as it is now, so renamed and copied files are rewritten too. Links, binary files and files over 5 MB are skipped. A copy in base64, URL or hex form is reported for you to replace by hand.
 - **Store.** Each old value goes into the vault and is read back before any code changes. Existing entries are never overwritten: a numbered name such as `GITHUB_TOKEN_2` is used instead. Ashline remembers which entry it used in `~/.config/ashline/vault-names.json`, which holds keyed hashes of the values, not the values.
 - **Rewrite.** Each hardcoded value becomes an environment variable lookup in the file's language. A model's suggestion is used only if it is a plain lookup. JSON, TOML, Kubernetes Secrets and unrecognised files get a `${VAR}` placeholder and a warning, because most loaders do not expand it. If a rewrite could break a file, for example a string inside `${...}` in a JavaScript template, the file stays as it is and Ashline tells you to edit it by hand.

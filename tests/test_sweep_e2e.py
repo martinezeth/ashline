@@ -125,12 +125,46 @@ class TestScanReadsTheWholeRepository:
         assert [f.file_path for f in run_gitleaks(str(leaky))] == ["sub/a.py"]
 
     def test_unreadable_commits_are_an_error(self, repo: Path) -> None:
-        (repo / ".gitattributes").write_text("* -diff\n")
+        # Unlike .gitattributes, this file cannot be switched off for one command.
+        (repo / ".git" / "info" / "attributes").write_text("* -diff\n")
         (repo / "a.py").write_text(f'k = "{GH}"\n')
         _commit(repo)
         result = runner.invoke(app, ["scan", str(repo)])
         assert result.exit_code == 2 and "No secrets" not in result.output
         assert "no commits" in result.output
+
+    @pytest.mark.parametrize("rule", ["*.txt -diff", "*.txt binary", "*.txt diff=hidden"])
+    def test_files_that_gitattributes_hides_from_diffs(self, repo: Path, rule: str) -> None:
+        _git(repo, "config", "diff.hidden.textconv", "true")
+        (repo / ".gitattributes").write_text(rule + "\n")
+        (repo / "a.txt").write_text(f'k = "{GH}"\n')
+        _git(repo, "add", "-A")
+        assert [f.file_path for f in run_gitleaks(str(repo), staged=True)] == ["a.txt"]
+        _commit(repo)
+        assert [f.file_path for f in run_gitleaks(str(repo))] == ["a.txt"]
+
+    def test_merge_commits(self, repo: Path) -> None:
+        (repo / "a.py").write_text("x = 1\n")
+        _commit(repo)
+        main = subprocess.run(
+            ["git", "-C", str(repo), "branch", "--show-current"], capture_output=True, text=True
+        ).stdout.strip()
+        _git(repo, "checkout", "-b", "side")
+        (repo / "a.py").write_text("x = 2\n")
+        (repo / "side.py").write_text(f'k = "{GH2}"\n')
+        _commit(repo)
+        _git(repo, "checkout", main)
+        (repo / "a.py").write_text("x = 3\n")
+        _commit(repo)
+        subprocess.run(["git", "-C", str(repo), "merge", "side"], capture_output=True)
+        (repo / "a.py").write_text(f'k = "{GH}"\n')
+        _commit(repo)
+        # The merge also brings in side.py, which its own commit already reports.
+        for log_opts in (None, "--all"):
+            found = run_gitleaks(str(repo), log_opts=log_opts)
+            assert sorted((f.file_path, f.handle) for f in found) == [
+                ("a.py", "SEC-001"), ("side.py", "SEC-002"),
+            ]
 
     def test_only_empty_files_is_a_clean_result(self, repo: Path) -> None:
         (repo / "__init__.py").touch()
