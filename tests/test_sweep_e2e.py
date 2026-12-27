@@ -51,7 +51,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
-    for var in ("ASHLINE_PROVIDER", "ASHLINE_BASE_URL", "ASHLINE_MODEL", "EXA_API_KEY"):
+    for var in ("ASHLINE_PROVIDER", "ASHLINE_BASE_URL", "ASHLINE_MODEL"):
         monkeypatch.delenv(var, raising=False)
     path = tmp_path / "repo"
     path.mkdir()

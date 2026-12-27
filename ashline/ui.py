@@ -28,6 +28,7 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 
 from ashline import __version__, t3
+from ashline.consoles import get_console_url
 from ashline.diff import redacted_rows
 from ashline.engine import (
     VAULT_NAMES,
@@ -45,7 +46,6 @@ from ashline.engine import (
     safe_detail,
     vault_value,
 )
-from ashline.exa_docs import get_console_url, lookup_revocation_docs_sync
 from ashline.llm import COMMON_MODELS, PROVIDER_DEFAULTS, LLMClient, LLMError
 from ashline.receipt import evaluate_receipt, public_view, render_report
 from ashline.rewriter import read_source
@@ -137,8 +137,6 @@ class Session:
         for names in _KEY_ENVS.values():
             for name in names:
                 self._protect(os.environ.get(name))
-        self._protect(os.environ.get("EXA_API_KEY"))
-        self.docs: dict[str, dict[str, str]] = {}
         self._rescan()
 
     def _protect(self, value: str | None) -> None:
@@ -191,7 +189,6 @@ class Session:
             "in_vault_file": f.file_path == str(self.scan.root / ".env"),
             "replaced": f.handle in self.replaced,
             "console_url": get_console_url(f.provider),
-            "docs": self.docs.get(f.provider),
             "can_check": get_verifier(f.provider) is not None,
             "old_key_status": result.old_key_status if result else None,
             "old_http_code": result.old_http_code if result else None,
@@ -423,20 +420,7 @@ class Session:
         self.results, self.check_log, self.checked_at = {}, [], None
         # Keys are not rotated yet, so nothing is claimed about them until a check is run.
         job.write_receipt({}, key, "local-dev-key")
-        self._find_docs()
         return self.state()
-
-    def _find_docs(self) -> None:
-        """Look up revocation docs for providers without a built-in console link."""
-        for provider in {f.provider for f in self.scan.findings}:
-            if get_console_url(provider) or provider in self.docs:
-                continue
-            try:
-                found = lookup_revocation_docs_sync(provider)
-            except ValueError:
-                continue
-            if found and isinstance(found.url, str) and found.url.startswith("https://"):
-                self.docs[provider] = {"url": found.url, "title": str(found.title or found.url)}
 
     def check(self, data: dict[str, Any]) -> dict[str, Any]:
         """Deterministic Check. Updates the receipt once no secret is left to rewrite."""

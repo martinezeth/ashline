@@ -183,7 +183,7 @@ def _sweep_json(
     warnings: list[str],
 ) -> dict[str, Any]:
     """What a program needs to know about a sweep. Holds no secret."""
-    from ashline.exa_docs import get_console_url
+    from ashline.consoles import get_console_url
 
     findings: list[dict[str, Any]] = []
     for f in job.findings:
@@ -241,6 +241,7 @@ def _sweep(options: _SweepOptions, data: dict[str, Any]) -> None:
         data["error"] = message
         _fail_with(message, code)
 
+    from ashline.consoles import get_console_url
     from ashline.engine import (
         VAULT_NAMES,
         Scan,
@@ -250,7 +251,6 @@ def _sweep(options: _SweepOptions, data: dict[str, Any]) -> None:
         provider_client,
         safe_detail,
     )
-    from ashline.exa_docs import get_console_url, lookup_revocation_docs_sync
     from ashline.llm import LLMClient, llm_requested
     from ashline.receipt import HISTORY_NOTE
 
@@ -361,14 +361,7 @@ def _sweep(options: _SweepOptions, data: dict[str, Any]) -> None:
         if url:
             console.print(f"{where}: Revoke at {url}")
         else:
-            try:
-                exa_result = lookup_revocation_docs_sync(f.provider)
-            except ValueError:
-                exa_result = None
-            if exa_result:
-                console.print(f"{where}: See {escape(f'{exa_result.title} - {exa_result.url}')}")
-            else:
-                console.print(f"{where}: Revoke the old key in your provider console")
+            console.print(f"{where}: Revoke the old key in your provider console")
         if f.handle in stored:
             console.print(
                 f"    Old value stored as {job.env_vars[f.handle]} in {job.vault.name}; "

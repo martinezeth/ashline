@@ -34,7 +34,7 @@ def _git(repo: Path, *args: str) -> None:
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (tmp_path / "home").mkdir()
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    for name in ("ASHLINE_PROVIDER", "ASHLINE_BASE_URL", "ASHLINE_MODEL", "EXA_API_KEY"):
+    for name in ("ASHLINE_PROVIDER", "ASHLINE_BASE_URL", "ASHLINE_MODEL"):
         monkeypatch.delenv(name, raising=False)
     path = tmp_path / "repo"
     path.mkdir()

@@ -122,10 +122,6 @@ Some keys cannot be judged and stay `unknown`: GitHub tokens in a repository hos
 
 An old key that still works is reported as an **Unrevoked Key** (**Old Key Still Live**).
 
-### Optional: revocation docs from Exa (beta)
-
-For providers without a built-in console link, set `EXA_API_KEY` and Ashline looks up the provider's revocation page through the Exa API. Only the provider's name is sent.
-
 ## Threat model
 
 **Leak Guard** is a hook on Ashline's requests to your model. It scans the URL, headers and body of each request, and blocks the request if it holds a detected secret.
@@ -299,7 +295,6 @@ Most integrations with an outside account or service have not been verified live
 | LLMs: Gemini, xAI | Mocked HTTP replies | No |
 | 1Password vault | Mocked `op` command | No |
 | AWS Secrets Manager vault | Mocked `boto3` client | No |
-| Exa lookup | Mocked HTTP replies | No |
 | GitHub Action | Real pull requests in a private repository, with a good, an unverified, a changed and a missing receipt. Pull requests from forks have not been tried | Yes |
 | T3 Code handoff | Mocked `t3` and `ssh` commands. Links are checked as text, not opened | No |
 

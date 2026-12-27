@@ -51,7 +51,7 @@ const I = {
 };
 const ext = (url, text) => /^https:\/\//.test(url) ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(text)}</a>` : esc(text);
 const bare = url => url.replace("https://", "").replace(/#.*$/, "");
-const consoleLink = f => f.console_url ? ext(f.console_url, bare(f.console_url)) : f.docs ? ext(f.docs.url, f.docs.title) : "Your provider's console";
+const consoleLink = f => f.console_url ? ext(f.console_url, bare(f.console_url)) : "Your provider's console";
 
 /* ---------- text painting ---------- */
 const mark = html => html.replace(/SEC-\d{3,}/g, '<span class="red">$&</span>');
@@ -129,7 +129,7 @@ function renderSide() {
     step(f.replaced ? "pass" : "todo", f.replaced ? "Old value stored in vault" : f.env_var ? "Old value goes to the vault" : "Old value is not in the vault", `<p>${f.env_var ? `${esc(vault().label)}, as ${esc(f.env_var)}` : "It is no longer in the code, so nothing needs it"}</p>`),
     step(old === "revoked" ? "pass" : old === "live" ? "fail" : old ? "wait" : "todo",
       old === "revoked" ? "Old key revoked" : old === "live" ? '<span class="fail">Old Key Still Live</span>' : old ? "Not proven revoked" : "Revoke the old key",
-      `<p>${old ? `Provider answered ${answer(f.old_http_code)}` : f.can_check ? "Then run the Deterministic Check" : "Ashline has no check for this provider"}</p>${consoleLink(f)}${f.docs ? '<p class="t3">Docs found with Exa</p>' : ""}`),
+      `<p>${old ? `Provider answered ${answer(f.old_http_code)}` : f.can_check ? "Then run the Deterministic Check" : "Ashline has no check for this provider"}</p>${consoleLink(f)}`),
     step(fresh === "live" ? "pass" : fresh === "revoked" ? "fail" : "todo",
       fresh === "live" ? "New key works" : fresh === "revoked" ? "New key rejected" : "Put the new key in the vault",
       `<p>${fresh && fresh !== "unknown" ? `Provider answered ${answer(f.new_http_code)}` : f.env_var ? `Replace the old value of ${esc(f.env_var)}` : "Ashline does not know its entry, so it cannot check the new key"}</p>`)
@@ -196,7 +196,7 @@ function renderChecks() {
     return `<tr><td><span class="top"><b class="mono b500">${esc(nameOf(f))}</b><span class="mono t3">${esc(f.handle)}</span></span><span class="sub mono">${esc(f.provider)}</span></td>
       <td class="${bad ? "bad" : ""}">${cell(f.old_key_status, f.old_http_code, "Not checked")}</td><td>${newCell(f)}</td>
       <td class="${bad ? "bad" : ""}"><span class="res ${k === "todo" ? "t3" : k}">${I[k]()}${f.verified ? "Verified" : bad ? "Unrevoked Key" : k === "todo" ? "Not checked" : f.old_key_status === "revoked" ? esc(t) : "Not proven"}</span><span class="sub">${why}</span></td>
-      <td><div class="act"><div><span class="top">${consoleLink(f)}</span><span class="sub">${f.docs ? "Docs found with Exa" : "Rotate and revoke here"}</span></div>${D.t3_installed ? t3Btn("t3Row" + f.handle, f, "Send to T3 Code") : promptBtn("promptRow" + f.handle, f)}</div></td></tr>`;
+      <td><div class="act"><div><span class="top">${consoleLink(f)}</span><span class="sub">Rotate and revoke here</span></div>${D.t3_installed ? t3Btn("t3Row" + f.handle, f, "Send to T3 Code") : promptBtn("promptRow" + f.handle, f)}</div></td></tr>`;
   }).join("");
   const log = D.check_log.map(e => {
     const f = D.findings.find(x => x.handle === e.handle), status = f && f[e.key + "_key_status"];

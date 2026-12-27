@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, unquote
 
-from ashline.exa_docs import get_console_url
+from ashline.consoles import get_console_url
 from ashline.scanner import Finding
 from ashline.wire import LeakGuard
 
