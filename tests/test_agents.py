@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -162,8 +163,10 @@ def test_guide_names_only_commands_that_exist() -> None:
         name, *options = command.split()[1:]
         shown = runner.invoke(app, [name, "--help"], env={"COLUMNS": "200", "NO_COLOR": "1"})
         assert shown.exit_code == 0, command
+        # On GitHub the help text has style codes inside option names.
+        text = re.sub(r"\x1b\[[0-9;]*m", "", shown.output)
         for option in options:
-            assert not option.startswith("--") or option in shown.output, command
+            assert not option.startswith("--") or option in text, command
 
 
 def test_plain_ashline_prints_the_guide_to_a_program() -> None:
