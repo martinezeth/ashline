@@ -476,3 +476,20 @@ def test_prompt_shows_only_lookups_that_are_accepted() -> None:
     for ext, example in examples.items():
         assert example in SYSTEM_PROMPT
         assert _approved_snippet(example, "NAME", ext) == example
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "Here [as asked]: @",
+        "@ [done]",
+        "```json\n@\n```\nSee [1].",
+        "{}",
+    ],
+)
+def test_reply_with_other_brackets_is_read(reply: str) -> None:
+    from ashline.llm import _parse_patch_edits
+
+    item = '{"handle": "SEC-001", "env_var": "T", "snippet": "x"}'
+    text = item if reply == "{}" else reply.replace("@", f"[{item}]")
+    assert [e.handle for e in _parse_patch_edits(text)] == ["SEC-001"]

@@ -388,3 +388,12 @@ def test_large_harmless_text_is_scanned_quickly() -> None:
     start = time.perf_counter()
     assert not guard.contains_secret(noise + " some words of code = 1\n" * 4000)
     assert time.perf_counter() - start < 3
+
+
+def test_secret_with_an_escaped_emoji_is_blocked() -> None:
+    guard = LeakGuard()
+    for escape in ("\\ud83d\\ude00", "\\ud83d"):  # an emoji, and half of one
+        secret = "abc" + escape + fakes.text(20)
+        guard.register(secret)
+        assert guard.contains_secret(f"x {secret} y")
+    assert not guard.contains_secret("\\ud83d\\ude00 and \\ud83d")

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import urllib.parse
 from typing import Any
 
@@ -119,13 +120,22 @@ def _strip_code_fences(text: str) -> str:
 
 def _parse_patch_edits(raw: str) -> list[PatchEdit]:
     cleaned = _strip_code_fences(raw)
-    bracket_start = cleaned.find("[")
-    bracket_end = cleaned.rfind("]")
-    if bracket_start != -1 and bracket_end != -1:
-        cleaned = cleaned[bracket_start : bracket_end + 1]
-    data = json.loads(cleaned)
+    # There can be brackets in the text around the answer, so take the first that holds objects.
+    data: list[Any] | None = None
+    for start in re.finditer(r"[\[{]", cleaned):
+        try:
+            value, _end = json.JSONDecoder().raw_decode(cleaned, start.start())
+        except (ValueError, RecursionError):
+            continue
+        items = value if isinstance(value, list) else [value]
+        if any(isinstance(item, dict) for item in items):
+            data = items
+            break
+        data = items if data is None and not items else data
+    if data is None:
+        raise json.JSONDecodeError("No JSON answer in the reply", "", 0)
     edits: list[PatchEdit] = []
-    for item in data if isinstance(data, list) else []:
+    for item in data:
         if not isinstance(item, dict):
             continue
         handle, env_var, snippet = (item.get(k) for k in ("handle", "env_var", "snippet"))

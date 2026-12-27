@@ -40,7 +40,11 @@ def _unescape(text: str) -> str:
             return chr(int(code, 16))
         return _SIMPLE_ESCAPES.get(m.group(3), m.group(3))
 
-    return _ESCAPE_RE.sub(repl, text) if "\\" in text else text
+    if "\\" not in text:
+        return text
+    # An emoji is written as two escapes, which only mean something together.
+    decoded = _ESCAPE_RE.sub(repl, text)
+    return decoded.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
 
 
 def _compact(text: str) -> str:
