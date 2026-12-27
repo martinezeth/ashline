@@ -1120,6 +1120,28 @@ class TestSweepIsNotStoppedHalfway:
         _commit(repo)
         return repo
 
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root can write to any file")
+    def test_read_only_file(self, leaky: Path) -> None:
+        (leaky / "a.py").chmod(0o444)
+        result = _sweep(leaky, "--no-verify")
+        assert result.exit_code == 0, result.output
+        assert "SEC-001: still present in" in result.output
+        assert "could not be written" in " ".join(result.output.split())
+        assert GH in (leaky / "a.py").read_text()
+        assert GH2 not in (leaky / "b.py").read_text()
+        assert len(_receipt(leaky)["findings"]) == 2
+
+    def test_unusable_proxy_is_refused_first(
+        self, leaky: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("ALL_PROXY", "nonsense://user:hunter2@127.0.0.1:9")
+        result = _sweep(leaky)
+        assert result.exit_code == 2 and isinstance(result.exception, SystemExit)
+        assert "proxy" in result.output and "hunter2" not in result.output
+        assert GH in (leaky / "a.py").read_text() and not (leaky / ".env").exists()
+        # Without the check nothing is sent, so the proxy does not matter.
+        assert _sweep(leaky, "--no-verify").exit_code == 0
+
     def test_linked_gitignore_is_refused_first(self, leaky: Path) -> None:
         (leaky / "rules").write_text("*.log\n")
         (leaky / ".gitignore").symlink_to("rules")

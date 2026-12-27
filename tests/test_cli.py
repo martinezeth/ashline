@@ -277,8 +277,10 @@ def test_e2e_sweep_old_key_revoked_receipt_passes(tmp_path: Path) -> None:
     keygen_result = runner.invoke(app, ["keygen", "--out-dir", str(key_dir)])
     assert keygen_result.exit_code == 0
 
-    mock_client = _mock_http_client_factory({"api.github.com": 401})
-    with patch("ashline.cli.httpx.Client", return_value=mock_client):
+    responses = {"api.github.com": 401}
+    with patch(
+        "ashline.engine.provider_client", side_effect=lambda: _mock_http_client_factory(responses)
+    ):
         sweep_result = runner.invoke(
             app,
             [
@@ -343,8 +345,10 @@ def test_e2e_sweep_old_key_still_live_receipt_fails(tmp_path: Path) -> None:
     key_dir.mkdir()
     runner.invoke(app, ["keygen", "--out-dir", str(key_dir)])
 
-    mock_client = _mock_http_client_factory({"api.github.com": 200})
-    with patch("ashline.cli.httpx.Client", return_value=mock_client):
+    responses = {"api.github.com": 200}
+    with patch(
+        "ashline.engine.provider_client", side_effect=lambda: _mock_http_client_factory(responses)
+    ):
         sweep_result = runner.invoke(
             app,
             [

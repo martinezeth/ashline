@@ -7,7 +7,6 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn, Optional
 
-import httpx
 import typer
 from rich.console import Console
 from rich.markup import escape
@@ -134,6 +133,7 @@ def sweep(
         Sweep,
         get_vault,
         load_signing_key,
+        provider_client,
         safe_detail,
     )
     from ashline.exa_docs import get_console_url, lookup_revocation_docs_sync
@@ -167,6 +167,9 @@ def sweep(
         _fail(str(exc) if known else f"Vault error: {type(exc).__name__}", code=2)
     try:
         job.preflight()
+        if not no_verify:
+            # Bad proxy settings must show up now, not after the code is rewritten.
+            provider_client().close()
     except Exception as exc:
         known = isinstance(exc, RuntimeError)
         detail = str(exc) if known else f"Vault error: {type(exc).__name__}."
@@ -200,7 +203,8 @@ def sweep(
         _fail(f"Vault error, no code was changed: {safe_detail(exc)}", code=2)
 
     for f in job.apply(job.rewrites()):
-        console.print(f"[red]  {f.handle}: still present in {escape(f.file_path)}[/red]")
+        why = ", which could not be written" if f.file_path in job.unwritable else ""
+        console.print(f"[red]  {f.handle}: still present in {escape(f.file_path)}{why}[/red]")
     for f in findings:
         if f.handle in scanned.encoded:
             shown = escape(str(Path(f.file_path).relative_to(scanned.root)))
@@ -244,7 +248,7 @@ def sweep(
     check_failed = False
     if not no_verify:
         console.print("\n[bold]Deterministic Check:[/bold]")
-        http_client = httpx.Client(timeout=15.0)
+        http_client = provider_client()
         try:
             results = job.check(http_client, on_result=_print_check)
         except RuntimeError as exc:

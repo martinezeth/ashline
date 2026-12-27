@@ -191,6 +191,20 @@ def load_signing_key(
     return pem
 
 
+def provider_client(**options: Any) -> httpx.Client:
+    """The client for asking providers about keys, or a SweepError if none can be created."""
+    try:
+        return httpx.Client(timeout=15.0, **options)
+    except (ImportError, ValueError, OSError, httpx.InvalidURL) as exc:
+        # The original message is left out: a proxy address can hold a password.
+        failure = type(exc).__name__
+    raise SweepError(
+        f"Cannot connect to the key providers ({failure}). Check the proxy settings, such as "
+        "ALL_PROXY, and SSL_CERT_FILE. A SOCKS proxy also needs the socksio package: "
+        "pipx inject ashline socksio"
+    )
+
+
 def entry_names(root: Path, vault: str) -> EntryNames:
     return EntryNames(config_dir() / "vault-names.json", root, vault)
 
@@ -407,6 +421,8 @@ class Sweep:
         for f in self.findings:
             self.guard.register(f._raw_value)
         self.names = entry_names(scan.root, vault.name)
+        # Files that apply() could not write.
+        self.unwritable: set[str] = set()
         self.edits: list[PatchEdit] = []
         # None for a value that is neither in the code nor known to be in the vault.
         self.env_vars: dict[str, str | None] = {}
@@ -480,12 +496,18 @@ class Sweep:
         Also brings scan.encoded up to date: a rewrite can leave an encoded copy behind, or
         replace the text that held one.
         """
+        self.unwritable = set()
         for path, content in rewrites.items():
-            write_source(Path(path), content)
+            try:
+                write_source(Path(path), content)
+            except OSError:
+                # The other files are still worth rewriting, and every value is in the vault.
+                self.unwritable.add(path)
         remaining = [
             f
             for f in self.rewritable
-            if f._raw_value in normalize_newlines(rewrites.get(f.file_path, ""))
+            if f.file_path in self.unwritable
+            or f._raw_value in normalize_newlines(rewrites.get(f.file_path, ""))
         ]
         plain = self.in_tree - {f.handle for f in self.rewritable}
         plain |= {f.handle for f in remaining}

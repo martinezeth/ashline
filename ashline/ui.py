@@ -42,6 +42,7 @@ from ashline.engine import (
     get_vault,
     load_signing_key,
     origin_url,
+    provider_client,
     safe_detail,
     vault_value,
 )
@@ -539,7 +540,7 @@ class Session:
             "response": [on_response],
         }
         try:
-            with httpx.Client(timeout=15.0, event_hooks=hooks) as client:
+            with provider_client(event_hooks=hooks) as client:
                 results = job.check(client, on_key=on_key)
         except RuntimeError as exc:
             raise ApiError(502, f"Vault error: {safe_detail(exc)}") from None

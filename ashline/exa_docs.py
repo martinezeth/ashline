@@ -91,7 +91,7 @@ async def lookup_revocation_docs(
             return None
         first = results[0]
         return ExaResult(url=first.get("url", ""), title=first.get("title", ""))
-    except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError, AttributeError):
+    except (httpx.HTTPError, ImportError, ValueError, LookupError, TypeError, AttributeError):
         return None
 
 
