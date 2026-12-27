@@ -23,6 +23,7 @@ from ashline.receipt import (
     load_private_key,
     public_pem_for,
     render_markdown,
+    shown_path,
 )
 from ashline.rewriter import (
     apply_edits,
@@ -177,7 +178,11 @@ def load_signing_key(
     except (OSError, ValueError, TypeError) as exc:
         failure = type(exc).__name__
     if failure:
-        raise SweepError(f"Cannot load Ed25519 private key {path} ({failure})")
+        # The value may be the key itself, given by mistake instead of its path.
+        raise SweepError(
+            f"Cannot load the Ed25519 private key file{shown_path(path)} ({failure}). Give the "
+            "path to the file, not its contents."
+        )
     if not private_key:
         notify(f"Using existing keypair at {folder}")
         default_pub = folder / "ashline.pub"

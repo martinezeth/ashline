@@ -172,7 +172,7 @@ def _is_file(path: Path) -> bool:
         return False
 
 
-def _shown_path(path: Path) -> str:
+def shown_path(path: Path) -> str:
     """": path", or nothing if the value may be a key given by mistake: reports are public."""
     text = str(path)
     is_key = "-----" in text or re.fullmatch(r"[A-Za-z0-9+/=]{40,}", text)
@@ -187,14 +187,14 @@ def evaluate_receipt(
     if not _is_file(receipt_file):
         return None, "not checked", [f"Receipt not found: {receipt_path}"]
     if not _is_file(pub_path):
-        return None, "not checked", [f"Public key not found{_shown_path(pub_path)}{pub_hint}"]
+        return None, "not checked", [f"Public key not found{shown_path(pub_path)}{pub_hint}"]
     try:
         public_key_pem = pub_path.read_bytes()
         load_public_key(public_key_pem)
     except OSError as exc:
         return None, "not checked", [f"Public key could not be read ({type(exc).__name__})"]
     except ValueError as exc:
-        return None, "not checked", [f"{exc}{_shown_path(pub_path)}"]
+        return None, "not checked", [f"{exc}{shown_path(pub_path)}"]
     try:
         receipt = json.loads(receipt_file.read_bytes())
     except (ValueError, RecursionError):

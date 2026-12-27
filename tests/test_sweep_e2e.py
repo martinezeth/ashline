@@ -1111,6 +1111,37 @@ class TestWritingTheReceipt:
         assert len(list((leaky / ".ashline").iterdir())) == 2
 
 
+@needs_gitleaks
+class TestSweepIsNotStoppedHalfway:
+    @pytest.fixture
+    def leaky(self, repo: Path) -> Path:
+        (repo / "a.py").write_text(f'k = "{GH}"\n')
+        (repo / "b.py").write_text(f'j = "{GH2}"\n')
+        _commit(repo)
+        return repo
+
+    def test_linked_gitignore_is_refused_first(self, leaky: Path) -> None:
+        (leaky / "rules").write_text("*.log\n")
+        (leaky / ".gitignore").symlink_to("rules")
+        result = _sweep(leaky, "--no-verify")
+        assert result.exit_code == 2 and ".gitignore is a symbolic link" in result.output
+        assert (leaky / "rules").read_text() == "*.log\n"
+        assert GH in (leaky / "a.py").read_text() and not (leaky / ".env").exists()
+        # Git reads this file whatever .gitignore is.
+        (leaky / ".git" / "info" / "exclude").write_text(".env\n")
+        assert _sweep(leaky, "--no-verify").exit_code == 0
+        assert (leaky / "rules").read_text() == "*.log\n"
+
+    def test_signing_key_given_as_text_is_not_printed(self, leaky: Path) -> None:
+        pem = generate_keypair()[0].decode()
+        body = pem.splitlines()[1]
+        for value in (pem, body):
+            result = _sweep(leaky, "--no-verify", "--private-key", value)
+            assert result.exit_code == 2 and "Ed25519 private key" in result.output
+            assert body[:20] not in result.output.replace("\n", "")
+        result = _sweep(leaky, "--no-verify", "--private-key", str(leaky / "none.pem"))
+        assert "none.pem" in result.output.replace("\n", "")
+
 def test_keygen_has_no_key_id_option(tmp_path: Path) -> None:
     result = runner.invoke(app, ["keygen", "--out-dir", str(tmp_path), "--key-id", "x"])
     assert result.exit_code == 2 and not (tmp_path / "ashline.pem").exists()

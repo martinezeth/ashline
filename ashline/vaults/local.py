@@ -93,6 +93,7 @@ class LocalVault:
             raise VaultFileError(
                 f"{name} is not a regular file, so Ashline cannot store secrets in it."
             )
+        self._check_gitignore()
         tracked = _git_path(self._env_path)
         if tracked is not None:
             raise VaultFileError(
@@ -117,10 +118,29 @@ class LocalVault:
         )
         return result.returncode == 1
 
+    @property
+    def _gitignore(self) -> Path:
+        return self._env_path.parent / ".gitignore"
+
+    def _check_gitignore(self) -> None:
+        """Raise VaultFileError if .gitignore is a link and nothing else ignores the vault file.
+
+        Git does not read a linked .gitignore, so a rule written there would do nothing.
+        """
+        if self._gitignore.is_symlink() and self._is_unignored():
+            raise VaultFileError(
+                ".gitignore is a symbolic link, which git does not read, so your next commit could "
+                f"include {self._env_path.name}. Replace it with a regular file, or use the "
+                "1Password or AWS vault."
+            )
+
     def ensure_gitignore(self) -> None:
         """Add an ignore rule for the vault file, unless a working one is there."""
+        self._check_gitignore()
+        if self._gitignore.is_symlink():
+            return
         name = self._env_path.name
-        gitignore = self._env_path.parent / ".gitignore"
+        gitignore = self._gitignore
         entries: list[str] = []
         if gitignore.exists():
             entries = gitignore.read_text().splitlines()
