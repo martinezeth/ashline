@@ -630,3 +630,22 @@ class TestPromptScope:
         assert "hunter2" not in prompt and str(tmp_path) not in prompt
         # OTHER was reported for .env only, but it must be redacted in a.py too.
         assert OTHER not in prompt and TOKEN not in prompt
+@pytest.mark.parametrize(
+    ("name", "private"),
+    [(".env", True), (".env.local", True), (".env-prod", True), (".env_prod", True),
+     (".envrc", True), (".flaskenv", True), ("prod.env", True), ("env.py", False),
+     (".env-loader.js", False), ("environment.yml", False)],
+)
+def test_env_style_files_are_never_quoted_to_the_model(
+    tmp_path: Path, name: str, private: bool
+) -> None:
+    secret = fakes.github(1)
+    path = tmp_path / name
+    path.write_text(f"export DB=missed-by-gitleaks\nexport GH={secret}\n")
+    finding = Finding(handle="SEC-001", provider="github", file_path=str(path), line=2,
+                      fingerprint="x", raw_value=secret)
+    prompt = build_redacted_prompt([finding], tmp_path)
+    assert secret not in prompt
+    assert ("missed-by-gitleaks" not in prompt) is private
+    if private:
+        assert "GH=${GITHUB_TOKEN}" in apply_edits(str(path), [finding], [])

@@ -9,7 +9,7 @@ import urllib.parse
 
 import httpx
 
-# Rounds of URL/JSON/HTML decoding applied to outbound text before matching.
+# Rounds of URL, JSON, HTML, base64 and hex decoding applied to outbound text before matching.
 _DECODE_ROUNDS = 3
 # Whitespace-insensitive and partial base64 matches need this many characters to be meaningful.
 _MIN_FUZZY_LEN = 8
@@ -17,6 +17,11 @@ _MIN_FUZZY_LEN = 8
 _MIN_CASELESS_LEN = 16
 # Lines of a multi-line secret at least this long are secrets of their own.
 _MIN_LINE_LEN = 20
+
+# Text that could be base64 or hex, and the readable parts of what it decodes to.
+_BASE64_RE = re.compile(r"[A-Za-z0-9+/_-]{16,}")
+_HEX_RE = re.compile(r"[0-9a-fA-F]{32,}")
+_READABLE_RE = re.compile(rb"[\t\n\r -~]{12,}")
 
 _ESCAPE_RE = re.compile(r"\\(?:u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|([nrtbf\"'\\/]))")
 _SIMPLE_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "b": "\b", "f": "\f"}
@@ -42,6 +47,33 @@ def _compact(text: str) -> str:
     return "".join(text.split())
 
 
+def _decode_runs(text: str) -> set[str]:
+    """What the base64 and hex in text decodes to, wherever it starts within a longer run.
+
+    One layer is found by the search strings of each secret, which also cover binary data. This
+    is for text that was encoded more than once.
+    """
+    views: set[str] = set()
+    for source in {text, _compact(text)}:
+        runs = [r.replace("-", "+").replace("_", "/") for r in _BASE64_RE.findall(source)]
+        for offset in range(4):
+            readable: list[bytes] = []
+            for run in runs:
+                part = run[offset:]
+                # A last group of one character holds no whole byte.
+                part = part[:-1] if len(part) % 4 == 1 else part
+                decoded = base64.b64decode(part + "=" * (-len(part) % 4))
+                readable += _READABLE_RE.findall(decoded)
+            views.add(b"\n".join(readable).decode())
+        for offset in range(2):
+            readable = []
+            for run in _HEX_RE.findall(source):
+                part = run[offset:]
+                readable += _READABLE_RE.findall(bytes.fromhex(part[: len(part) // 2 * 2]))
+            views.add(b"\n".join(readable).decode())
+    return views - {""}
+
+
 def _decoded_views(text: str) -> set[str]:
     """Return the text plus everything reachable by a few rounds of decoding."""
     seen = {text}
@@ -51,6 +83,7 @@ def _decoded_views(text: str) -> set[str]:
         for view in frontier:
             decoded.add(_unescape(view))
             decoded.add(html.unescape(view))
+            decoded |= _decode_runs(view)
             if "%" in view or "+" in view:
                 decoded.add(urllib.parse.unquote(view))
                 decoded.add(urllib.parse.unquote_plus(view))
@@ -100,7 +133,7 @@ class LeakGuard:
     """httpx event hook that scans outbound requests for registered secrets.
 
     Matches raw values and URL, JSON/unicode-escape, HTML, base64 and hex
-    encodings (including nested URL/JSON encoding and line-wrapped base64).
+    encodings, including up to four nested layers and line-wrapped base64.
     Streaming bodies are buffered so they can be inspected. Hard-aborts before
     the request reaches the transport if a match is found.
     """

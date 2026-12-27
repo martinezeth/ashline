@@ -120,11 +120,11 @@ For providers without a built-in console link, set `EXA_API_KEY` and Ashline loo
 
 **Leak Guard** is a hook on Ashline's requests to your model. It scans the URL, headers and body of each request, and blocks the request if it holds a detected secret.
 
-It catches a detected secret in raw, URL-encoded, JSON or unicode-escaped, HTML-escaped, base64 and hex form, including nested encodings and line-wrapped base64.
+It catches a detected secret in raw, URL-encoded, JSON or unicode-escaped, HTML-escaped, base64 and hex form, including up to four nested layers and line-wrapped base64.
 
 It does not catch:
 
-- Secrets gitleaks did not find. A few lines of code around each finding are sent to the model, and an undetected secret there would be sent too. `.env` files are never sent.
+- Secrets gitleaks did not find. A few lines of code around each finding are sent to the model, and an undetected secret there would be sent too. Files of environment variables, such as `.env`, `.env.local`, `.envrc` and `.flaskenv`, are never sent.
 - A secret that was encrypted, split into pieces or otherwise transformed.
 - Traffic from other programs, such as your editor or a coding agent.
 

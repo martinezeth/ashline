@@ -18,11 +18,17 @@ from ashline.scanner import Finding, env_var_for
 _CONTEXT_LINES = 5
 
 
+# .env, .env.local, .env-prod, .envrc, .flaskenv and prod.env, but not .env-loader.js.
+_DOTENV_NAME_RE = re.compile(r"\.env(\..*|[-_][^.]*|rc)?|\.flaskenv|.*\.env")
+
+
+def is_dotenv(name: str) -> bool:
+    """Whether a file with this name holds environment variables, so any line may be a secret."""
+    return _DOTENV_NAME_RE.fullmatch(name.lower()) is not None
+
+
 def _effective_ext(file_path: str) -> str:
-    name = Path(file_path).name
-    if name == ".env" or name.startswith(".env."):
-        return ".env"
-    return Path(file_path).suffix.lower()
+    return ".env" if is_dotenv(Path(file_path).name) else Path(file_path).suffix.lower()
 
 
 def normalize_newlines(text: str) -> str:

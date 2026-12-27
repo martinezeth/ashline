@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 import base64
+import random
+import textwrap
+import time
 import urllib.parse
+from collections.abc import Callable
 
 import httpx
 import pytest
@@ -343,3 +347,44 @@ class TestEncodingBypasses:
         client, state = _make_client(wg)
         client.post("http://example.com/api", content="hello")
         assert state["called"]
+
+
+def _b64(text: str) -> str:
+    return base64.b64encode(text.encode()).decode()
+
+
+def _wrapped(text: str) -> str:
+    return "\n".join(textwrap.wrap(text, 76))
+
+
+@pytest.mark.parametrize(
+    "encode",
+    [
+        lambda s: _b64(_b64(s)),
+        lambda s: _b64(_b64(_b64(s))),
+        lambda s: _b64(s).encode().hex(),
+        lambda s: _b64(s.encode().hex()),
+        lambda s: s.encode().hex().encode().hex(),
+        lambda s: _b64(f'{{"k": "{_b64("user:" + s)}"}}'),
+        lambda s: base64.urlsafe_b64encode(f"??>{_b64(s)}".encode()).decode().rstrip("="),
+        lambda s: _b64(urllib.parse.quote(_b64(s), safe="")),
+        lambda s: _wrapped(_b64("header " * 20 + _b64(s) + " footer" * 20)),
+    ],
+)
+def test_nested_base64_and_hex(encode: Callable[[str], str]) -> None:
+    guard = LeakGuard()
+    guard.register(fakes.github(1))
+    encoded = encode(fakes.github(1))
+    for text in (encoded, f"data:{encoded};x", "id" + encoded):
+        assert guard.contains_secret(text)
+    assert not guard.contains_secret(encode(fakes.github(2)))
+
+
+def test_large_harmless_text_is_scanned_quickly() -> None:
+    guard = LeakGuard()
+    for i in range(20):
+        guard.register(fakes.github(i + 1))
+    noise = base64.b64encode(random.Random(1).randbytes(150_000)).decode()
+    start = time.perf_counter()
+    assert not guard.contains_secret(noise + " some words of code = 1\n" * 4000)
+    assert time.perf_counter() - start < 3

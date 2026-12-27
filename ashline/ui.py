@@ -48,7 +48,7 @@ from ashline.engine import (
 from ashline.exa_docs import get_console_url, lookup_revocation_docs_sync
 from ashline.llm import COMMON_MODELS, PROVIDER_DEFAULTS, LLMClient, LLMError
 from ashline.receipt import evaluate_receipt, public_view, render_report
-from ashline.rewriter import read_source, redact_snippet
+from ashline.rewriter import is_dotenv, read_source, redact_snippet
 from ashline.scanner import Finding, env_var_for
 from ashline.vaults.local import LocalVault, VaultFileError
 from ashline.verifiers import VerifyResult, get_verifier
@@ -118,8 +118,7 @@ _DOTENV_RE = re.compile(r"^(\s*#?\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*\s*=\s*)
 _HANDLE_OR_REF_RE = re.compile(r"[\"']?(?:SEC-\d{3,}|\$\{[A-Z_][A-Z0-9_]*\})[\"']?")
 
 
-def _is_dotenv(name: str) -> bool:
-    return name == ".env" or name.startswith(".env.")
+
 
 
 def _mask_dotenv(line: str) -> str:
@@ -435,7 +434,7 @@ class Session:
         rows = _diff_rows(
             redact_snippet(self.plan.originals[path], findings),
             redact_snippet(content, findings),
-            _is_dotenv(Path(path).name),
+            is_dotenv(Path(path).name),
         )
         # Another encoding of a secret elsewhere in the file would survive the redaction.
         withheld = self.outbound.contains_secret("\n".join(row[3] for row in rows))
