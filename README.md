@@ -16,6 +16,8 @@
 
 [Install](#install) · [Quickstart](#quickstart) · [Disclosure](#network--key-disclosure) · [Integrations](#integrations) · [How It Works](#how-it-works) · [Testing](#testing-status)
 
+https://github.com/user-attachments/assets/ccaf7361-542a-4063-82b1-6191f767b07f
+
 Replacing a hardcoded API key with `os.environ["GITHUB_TOKEN"]` does not turn the key off—anyone with git history still has a live secret.
 
 Ashline runs **locally on your machine** (no Ashline server, no SaaS account). It scans commits with [gitleaks](https://github.com/gitleaks/gitleaks), moves leaked values into a vault, rewrites your code to read env vars, optionally checks the issuing provider's API to prove each old key is dead, and signs an Ed25519 receipt (`.ashline/receipt.json`) that CI can enforce before a PR merges.
@@ -94,6 +96,7 @@ These are the **only** hosts the check ever contacts when you opt in:
 - **Ambiguous issuer → never sent:** GitHub tokens are only checked when `origin` is `github.com` (never GHES); `sk_live_`/`sk_test_` keys are only sent to Stripe when surrounding code references Stripe and not Paystack/Clerk.
 - **403 ≠ revoked** (except AWS `InvalidClientTokenId`): missing scopes, rate limits, timeouts, and network errors record as `unknown`.
 - **Never sent:** partial AWS pairs, temporary `ASIA` keys, Slack webhooks/app tokens, Stripe `pk_` keys, Anthropic admin/OAuth tokens, OpenAI admin keys, generic `sk-` keys, or any provider outside this table.
+- **Unchecked keys block the PR Gate:** a key Ashline can't check (such as a Slack webhook) stays `unknown`, so the PR Gate can never pass while that key is in the receipt.
 
 </details>
 
@@ -133,6 +136,8 @@ Ashline works out of the box with a local `.env` file (`--vault local`, mode `06
              fail-on-unverified: "true"
    ```
    *(`@v1` works once the `v1` tag is published; fork PRs have read-only tokens and skip the PR comment.)*
+
+   > **Note:** The PR Gate can never pass if a leaked key is one Ashline can't check, such as a Slack webhook. Only keys from the [supported providers](#network--key-disclosure) can be proven revoked.
 
 </details>
 
