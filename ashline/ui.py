@@ -604,6 +604,8 @@ class Session:
             untrack_env=vault == "local"
             and any(f.file_path == str(self.scan.root / ".env") for f in findings)
             and LocalVault(self.scan.root / ".env").tracked(),
+            revoked={h for h, r in self.results.items() if r.old_key_status == "revoked"},
+            new_key_works={h for h, r in self.results.items() if r.new_key_status == "live"},
         )
 
     def _prompt_vault(self, data: dict[str, Any]) -> str:

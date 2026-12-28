@@ -643,6 +643,57 @@ class TestPromptFollowsTheState:
         assert "moved these leaked keys out of the code" in after
         assert "ashline sweep" not in after and "Do not open the files" not in after
 
+    def _fix_and_check(self, server: UIServer, github: int, *new_works: int) -> None:
+        plan = request(server, "POST", "/api/sweep/preview").json["preview"]["plan_id"]
+        request(server, "POST", "/api/sweep/apply", {"plan_id": plan})
+        if new_works:
+            env = server.session.scan.root / ".env"
+            env.write_text(env.read_text().replace(GH, GH_NEW))
+
+        def answer(sent: httpx.Request) -> httpx.Response:
+            is_new = GH_NEW in sent.headers["authorization"]
+            return httpx.Response(200 if is_new else github)
+
+        with respx.mock:
+            respx.get(GITHUB_API).mock(side_effect=answer)
+            respx.get(STRIPE_API).mock(return_value=STRIPE_DEAD)
+            assert request(server, "POST", "/api/check", agreed(server)).status == 200
+
+    def test_revoked_keys_are_not_to_be_revoked_again(self, server: UIServer) -> None:
+        self._fix_and_check(server, 401)
+        text = self._prompt(server)
+        assert "moved these leaked keys out of the code, and the old keys are revoked." in text
+        assert "old key status: revoked (HTTP 401)" in text
+        for wrong in ("Ask me to revoke", "revoke at http", "After I revoke", "Check Keys"):
+            assert wrong not in text
+        assert "put it in .env" in text and "commit" in text
+
+    def test_new_key_that_works_is_not_asked_for(self, server: UIServer) -> None:
+        self._fix_and_check(server, 401, 1)
+        handle = next(f["handle"] for f in server.session.state()["findings"]
+                      if f["provider"] == "github")
+        text = self._prompt(server, f"handle={handle}")
+        assert "new key status: works" in text and "put it in" not in text
+        assert "put it in .env" in self._prompt(server)
+
+    def test_only_the_key_that_still_works_is_to_be_revoked(self, server: UIServer) -> None:
+        self._fix_and_check(server, 200)
+        text = self._prompt(server)
+        assert "Ask me to revoke each old key that is not listed as revoked" in text
+        assert "revoke at https://github.com" in text
+        assert "revoke at https://dashboard.stripe.com" not in text
+        assert "ask me to click Check Keys" in text
+
+    def test_revoked_but_still_in_the_code(self, server: UIServer) -> None:
+        with respx.mock:
+            respx.get(GITHUB_API).mock(return_value=httpx.Response(401))
+            respx.get(STRIPE_API).mock(return_value=STRIPE_DEAD)
+            request(server, "POST", "/api/check", agreed(server))
+        text = self._prompt(server)
+        assert "ashline sweep --dry-run" in text and "Ask me to revoke" not in text
+        # The sweep signs a new receipt without results, so the check has to run once more.
+        assert text.index("ashline sweep --no-verify") < text.index("click Check Keys")
+
     def test_unknown_vault(self, server: UIServer) -> None:
         assert request(server, "GET", "/api/t3/prompt?vault=x").status == 400
 

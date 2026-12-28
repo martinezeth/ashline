@@ -326,7 +326,7 @@ Several integrations with an outside account or service have not been verified l
 | Scan, built-in rewrite, `.env` vault | Real gitleaks and git on temporary repositories | Not applicable, runs locally |
 | Receipts and `ashline verify` | Real Ed25519 keys, including tampered receipts | Not applicable, runs locally |
 | Local UI server | Real HTTP requests on `127.0.0.1`, including bad `Host`, `Origin` and token. Page behaviour in the browser is checked by hand | Not applicable, runs locally |
-| Deterministic Check: GitHub | Mocked HTTP replies, a real token that worked (reported live) and made-up tokens (refused, so reported revoked). A real token that was then revoked has not been tried | Partly |
+| Deterministic Check: GitHub | Mocked HTTP replies, and a real token that was reported live, then revoked after it was deleted on GitHub | Yes |
 | Deterministic Check: Stripe, OpenAI, Anthropic, AWS IAM, Slack | Mocked HTTP replies | No |
 | LLMs: OpenAI, Anthropic, OpenAI-compatible | Mocked HTTP replies, and real ones from the listed OpenAI and Anthropic models and a small model on Ollama | Yes |
 | LLMs: Gemini, xAI | Mocked HTTP replies | No |

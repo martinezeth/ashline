@@ -574,11 +574,12 @@ function t3Target() {
 }
 const t3CanRun = t => t.kind === "local" ? T.installed : !!t.ssh_host;
 const t3Handles = () => $("#t3Scope").value ? [$("#t3Scope").value] : D.findings.map(f => f.handle);
-function note(kind, html) { $("#t3Note").innerHTML = (kind ? I[kind](15) : "") + `<div>${html}</div>`; }
+/* Hidden while there is nothing to say. */
+function note(kind, html) { $("#t3Note").hidden = !html; $("#t3Note").innerHTML = (kind ? I[kind](15) : "") + `<div>${html}</div>`; }
 function t3Hint() {
   const t = t3Target();
   if (T.error) return note("wait", esc(T.error));
-  if (t3CanRun(t)) return note("", t.kind === "local" ? "Runs t3 on this computer. The prompt goes in on stdin." : `Runs t3 on ${esc(t.ssh_host)} over SSH. The host must accept your key without a password prompt.`);
+  if (t3CanRun(t)) return note("", t.kind === "local" ? "" : `Sends the prompt to T3 Code on ${esc(t.ssh_host)} over SSH. The host must accept your key without a password prompt.`);
   if (t.kind === "local") return note("wait", "T3 Code is optional, and the t3 command is not installed here. Copy the prompt for any agent, open it as a draft, or pick Custom and give an SSH host.");
   note("wait", t3Existing() ? "Without an SSH host, Ashline can only open a draft. Links need the environment ID and a thread ID. You press send in T3 Code."
     : "Without an SSH host, Ashline can only open a draft. A new-thread link cannot choose the environment, so pick it in T3 Code before you send.");
@@ -638,7 +639,7 @@ async function openT3(handle, from) {
   T.environments = [{ kind: "local", label: "This Computer" }];
   $("#t3Env").innerHTML = '<option value="0">This Computer</option>';
   $("#t3Prompt").textContent = ""; $("#t3Badge").hidden = true;
-  note("", "Looking for T3 Code environments…"); t3Layout();
+  note("", ""); t3Layout();
   $("#t3").showModal();
   try {
     const data = await api("/api/t3/environments");

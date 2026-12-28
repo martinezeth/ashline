@@ -323,8 +323,16 @@ def _clean(value: str, limit: int = 200) -> str:
 
 
 def _prompt_steps(
-    to_fix: bool, by_hand: bool, check_code: bool, vault: str, more: bool, untrack_env: bool
+    to_fix: bool,
+    by_hand: bool,
+    check_code: bool,
+    vault: str,
+    more: bool,
+    untrack_env: bool,
+    revoked: str,
+    needs_new_key: bool,
 ) -> list[str]:
+    """revoked is "all", "some" or "none" of the old keys."""
     steps: list[str] = []
     if to_fix:
         sweep = f"--no-llm --vault {vault} --json"
@@ -360,14 +368,31 @@ def _prompt_steps(
             f"Check that each {which} reads the listed environment variable, and that the "
             "program loads it."
         )
-    return [
-        *steps,
-        "Run the tests and tell me what failed.",
-        "Ask me to revoke each old key in the provider console. Changing code does not revoke a "
-        "key.",
-        "After I revoke them, ask me to click Check Keys in Ashline, then run:\n"
-        "   ashline verify\n   Only the status revoked means that a key is dead.",
-    ]
+    if needs_new_key:
+        place = {"local": ".env", "1password": "1Password", "aws": "AWS Secrets Manager"}[vault]
+        steps.append(
+            "The revoked keys no longer work. If the program still needs one, ask me to create a "
+            f"new key and put it in {place} under the listed variable. I do that myself."
+        )
+    steps.append("Run the tests and tell me what failed.")
+    verify = "ashline verify\n   Only the status revoked means that a key is dead."
+    if revoked != "all":
+        which = "each old key" + (" that is not listed as revoked" if revoked == "some" else "")
+        steps += [
+            f"Ask me to revoke {which} in the provider console. Changing code does not revoke a "
+            "key.",
+            f"After I revoke them, ask me to click Check Keys in Ashline, then run:\n   {verify}",
+        ]
+    elif to_fix:
+        # The sweep signs a new receipt, and that one has no results yet.
+        steps.append(f"Ask me to click Check Keys in Ashline again, then run:\n   {verify}")
+    else:
+        steps += [
+            "Run this and tell me what it says:\n   ashline verify",
+            "Show me the changed files. Only when I agree, commit them together with "
+            ".ashline/receipt.json. Never commit .env.",
+        ]
+    return steps
 
 
 def build_prompt(
@@ -383,16 +408,25 @@ def build_prompt(
     vault: str = "local",
     sweep_fixes_more: bool = False,
     untrack_env: bool = False,
+    revoked: Collection[str] = (),
+    new_key_works: Collection[str] = (),
 ) -> str:
     """Redacted remediation prompt: handles, locations, providers and env var names only.
 
     line_numbers holds the current line of a finding, by handle. to_fix has the handles that a
-    sweep can still take out of the code, and by_hand those that it cannot rewrite.
+    sweep can still take out of the code, and by_hand those that it cannot rewrite. revoked and
+    new_key_works have what the last check proved.
     """
     todo = [f for f in findings if f.handle in to_fix]
     hand = [f for f in findings if f.handle in by_hand and f.handle not in to_fix]
     done = [f for f in findings if f not in todo and f not in hand]
     stored = any(env_vars.get(f.handle) for f in done)
+    count = sum(f.handle in revoked for f in findings)
+    dead = "none" if not count else "all" if count == len(findings) else "some"
+    needs_new_key = any(
+        f.handle in revoked and f.handle not in new_key_works and env_vars.get(f.handle)
+        for f in findings
+    )
     if todo and len(todo) == len(findings):
         intro = "Ashline found leaked keys in this repository. Nothing has been fixed yet."
     elif todo or hand:
@@ -405,7 +439,9 @@ def build_prompt(
             ", ".join(filter(None, counts)) + "."
         )
     elif stored:
-        intro = "Ashline moved these leaked keys out of the code. Help me finish the cleanup."
+        intro = "Ashline moved these leaked keys out of the code" + (
+            ", and the old keys are revoked." if dead == "all" else "."
+        ) + " Help me finish the cleanup."
     else:
         intro = (
             "Ashline found these leaked keys in the git history. They are not in the current "
@@ -417,7 +453,9 @@ def build_prompt(
         shown_groups = [("Findings", shown_groups[0][1])]
 
     header = intro + "\n"
-    steps = _prompt_steps(bool(todo), bool(hand), stored, vault, sweep_fixes_more, untrack_env)
+    steps = _prompt_steps(
+        bool(todo), bool(hand), stored, vault, sweep_fixes_more, untrack_env, dead, needs_new_key
+    )
     footer = (
         "\nWhat to do:\n"
         + "".join(f"{n}. {step}\n" for n, step in enumerate(steps, 1))
@@ -443,7 +481,9 @@ def build_prompt(
             if var := env_vars.get(f.handle):
                 line += f", environment variable {var}"
             line += f", old key status: {statuses.get(f.handle, 'not checked')}"
-            if console := get_console_url(f.provider):
+            if f.handle in new_key_works:
+                line += ", new key status: works"
+            if f.handle not in revoked and (console := get_console_url(f.provider)):
                 line += f", revoke at {console}"
             more = f"- {len(findings) - written} more. Run `ashline scan` for the full list."
             size = _utf16_length("\n".join([header, *lines, line, more, footer]))
