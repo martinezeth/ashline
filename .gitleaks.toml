@@ -13,3 +13,9 @@ commits = [
   "5ca2b603320dcead7f107218309fce1f19a95447",
 ]
 paths = ['''^tests/''']
+
+[[allowlists]]
+description = "Words in the README that look like a key"
+paths = ['''^README\.md$''']
+regexes = ['''^split/encrypted$''']
+condition = "AND"
