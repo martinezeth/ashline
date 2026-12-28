@@ -42,7 +42,7 @@ _CASES = {
     "aws": (AWS_KEY, AWS_KEY, {"status_code": 403, "text": "<Code>InvalidClientTokenId</Code>"}),
     "stripe": ("sk_old", "sk_new", {"status_code": 401, "json": STRIPE_DEAD}),
     "openai": ("sk-proj-old", "sk-proj-new", {"status_code": 401, "json": OPENAI_DEAD}),
-    "anthropic": ("sk-ant-old", "sk-ant-new", {"status_code": 401}),
+    "anthropic": ("sk-ant-api-old", "sk-ant-api-new", {"status_code": 401}),
     "slack": (
         "xoxb-old",
         "xoxb-new",
@@ -111,9 +111,9 @@ def test_anthropic_sends_correct_headers() -> None:
     client = httpx.Client(transport=httpx.MockTransport(handler))
     from ashline.verifiers.anthropic import AnthropicVerifier
 
-    AnthropicVerifier.verify("sk-ant-test", http_client=client)
+    AnthropicVerifier.verify("sk-ant-api-test", http_client=client)
     req = captured_requests[0]
-    assert req.headers["x-api-key"] == "sk-ant-test"
+    assert req.headers["x-api-key"] == "sk-ant-api-test"
     assert req.headers["anthropic-version"] == "2023-06-01"
 
 
@@ -174,6 +174,7 @@ def test_revoked_old_no_new_key_verified() -> None:
         ("openai", "sk-admin-abcT3BlbkFJdef"),
         ("anthropic", "sk-ant-admin01-abc"),
         ("anthropic", "sk-ant-oat01-abc"),
+        ("anthropic", "sk-ant-abc"),
         ("stripe", "pk_live_abc"),
         ("slack", "https://hooks.slack.com/services/T0/B0/xyz"),
         ("slack", "xapp-1-abc"),

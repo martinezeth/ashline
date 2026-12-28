@@ -519,7 +519,9 @@ class TestBanner:
 
     def _plain(self, monkeypatch: pytest.MonkeyPatch, terminal: bool, **env: str) -> str:
         monkeypatch.setattr("ashline.cli._in_terminal", lambda: terminal)
-        monkeypatch.setattr("ashline.cli.console", Console(width=int(env.get("COLUMNS", "100"))))
+        # Rich ignores a width without a height in some terminals.
+        console = Console(width=int(env.get("COLUMNS", "100")), height=24)
+        monkeypatch.setattr("ashline.cli.console", console)
         return runner.invoke(app, [], env=env).output
 
     def test_only_a_person_sees_it(self, monkeypatch: pytest.MonkeyPatch) -> None:

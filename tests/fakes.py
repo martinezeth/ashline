@@ -33,7 +33,7 @@ def openai(seed: int = 1) -> str:
 
 
 def anthropic(seed: int = 1) -> str:
-    return "sk-ant-" + text(24, seed)
+    return "sk-ant-api03-" + text(24, seed)
 
 
 def slack(seed: int = 1) -> str:

@@ -12,9 +12,8 @@ class AnthropicVerifier(BaseVerifier):
 
     @classmethod
     def accepts(cls, key: str) -> bool:
-        # Admin keys and OAuth tokens are not accepted here even while live.
-        refused = ("sk-ant-admin", "sk-ant-oat", "sk-ant-ort")
-        return key.startswith("sk-ant-") and not key.startswith(refused)
+        # Others, such as admin keys and OAuth tokens, are refused here even while live.
+        return key.startswith("sk-ant-api")
 
     @classmethod
     def _check_key(cls, key: str, client: httpx.Client) -> tuple[str, int | None]:

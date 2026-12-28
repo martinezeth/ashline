@@ -238,7 +238,8 @@ class TestAgreement:
 
     def test_help_and_guide_say_it(self) -> None:
         shown = runner.invoke(app, ["sweep", "--help"], env={"COLUMNS": "400", "NO_COLOR": "1"})
-        text = " ".join(re.sub(r"\x1b\[[0-9;]*m", "", shown.output).split())
+        # Rich draws a box around the options, and its borders cut through a wrapped sentence.
+        text = " ".join(re.sub(r"\x1b\[[0-9;]*m|│", "", shown.output).split())
         for told in ("over HTTPS", "api.github.com", "never to an Ashline server",
                      "--no-verify sends no key"):
             assert told in text
