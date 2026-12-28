@@ -31,7 +31,7 @@ Ashline runs **locally on your machine** (no Ashline server, no SaaS account). I
 Requires **Python 3.11+** and **[gitleaks](https://github.com/gitleaks/gitleaks) 8.26+** on `PATH`.
 
 ```bash
-pipx install ashline-sec                                  # PyPI (once published)
+pipx install ashline-sec                                  # PyPI
 pipx install git+https://github.com/martinezeth/ashline   # Directly from GitHub
 ```
 
@@ -135,7 +135,7 @@ Ashline works out of the box with a local `.env` file (`--vault local`, mode `06
              public-key: ${{ vars.ASHLINE_PUBLIC_KEY }}
              fail-on-unverified: "true"
    ```
-   *(`@v1` works once the `v1` tag is published; fork PRs have read-only tokens and skip the PR comment.)*
+   *(Fork PRs have read-only tokens and skip the PR comment.)*
 
    > **Note:** The PR Gate can never pass if a leaked key is one Ashline can't check, such as a Slack webhook. Only keys from the [supported providers](#network--key-disclosure) can be proven revoked.
 
