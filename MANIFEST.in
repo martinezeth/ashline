@@ -1,0 +1,2 @@
+# The tests need these, and setuptools only adds test_*.py by itself.
+include action.yml tests/__init__.py tests/fakes.py
