@@ -263,7 +263,7 @@ function renderChecks() {
     : live ? `${plural(live, "Old Key")} Still ${live === 1 ? "Works" : "Work"}` : unproven ? `${plural(unproven, "Old Key")} Not Proven Revoked` : "All Old Keys Are Revoked";
   const alive = D.findings.filter(f => f.old_key_status === "live"), names = [...new Set((live ? alive : D.findings).map(f => providerName(f.provider)))];
   const one = names.length === 1 && (alive[0] || D.findings[0]).console_url ? names[0] : "";
-  const next = !checked ? sendable().length ? "This check is optional. Ashline shows where each key would go, and you pick the ones to send." : "Ashline cannot check any of these keys, so it sends none. Revoke each one yourself."
+  const next = !checked ? sendable().length ? "This check is optional. Ashline shows where each key would go, and you pick the ones to send." : "Ashline cannot check any of these keys, so it sends none."
     : live ? `Revoke ${live === 1 ? "it" : "them"}${one ? ` on ${esc(one)}` : " with the provider"}, then click Check Keys again.`
     : unproven ? "The Result column says why. Revoke each key, then click Check Keys again."
     : D.summary.in_working_tree ? "They no longer work, but they are still in your code. Go to Findings to take them out."
@@ -359,7 +359,7 @@ function askToSend() {
   $("#askKeys").innerHTML = `<legend>${one ? "If you tick this key, it will leave your computer" : "Each key you tick will leave your computer"}, over HTTPS, to the address shown.</legend>
     ${one ? "" : `<label class="all"><input type="checkbox" id="askAll"><span>Select All ${keys.length} Keys</span></label>`}
     ${keys.map(k => `<label><input type="checkbox" data-key="${esc(k.id)}"${S.agreed.includes(k.id) ? " checked" : ""}><span>${keyLabel(D.findings.filter(f => k.handles.includes(f.handle)))}<span class="to">Goes to ${hostList(k.hosts)}</span></span></label>`).join("")}`;
-  $("#askSkipped").innerHTML = skipped.length ? `<h3>Not Sent to Anyone</h3>${skipped.map(f => `<div>${keyLabel([f])}<span class="to">${SKIPPED[f.check_skipped]}. Revoke it yourself.</span></div>`).join("")}` : "";
+  $("#askSkipped").innerHTML = skipped.length ? `<h3>Not Sent to Anyone</h3>${skipped.map(f => `<div>${keyLabel([f])}<span class="to">${SKIPPED[f.check_skipped]}.</span></div>`).join("")}` : "";
   $("#askNotes").innerHTML = [...D.check_plan.details, "This check is optional. Everything else works without it. Nothing is sent until you click Send."].map(n => `<li>${esc(n)}</li>`).join("");
   askChanged();
   $("#ask").showModal();

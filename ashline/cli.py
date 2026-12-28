@@ -471,9 +471,7 @@ def _agreed(plan: CheckPlan, options: _SweepOptions) -> bool:
             soft_wrap=True,
         )
     for handle, reason in plan.skipped.items():
-        console.print(
-            f"    {handle}: not sent, {SKIP_REASONS[reason]}. Revoke it yourself.", soft_wrap=True
-        )
+        console.print(f"    {handle}: not sent, {SKIP_REASONS[reason]}.", soft_wrap=True)
     for note in plan.details():
         console.print(f"  {note}", soft_wrap=True)
     if not plan.hosts:
