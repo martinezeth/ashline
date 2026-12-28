@@ -238,13 +238,21 @@ class TestPage:
     def test_page(self, server: UIServer) -> None:
         page = request(server, "GET", "/").text
         assert f'<meta name="ashline-token" content="{server.session.token}">' in page
-        assert page.count("M0 8h6v2H0zM7 4h8v6H7zM16 8h2v2h-2zM0 11h18v2H0z") == 2
-        assert "http" not in page.replace("http://www.w3.org/2000/svg", "").replace(
-            "http://localhost:11434/v1", ""
-        )
+        assert "http" not in page
         script = request(server, "GET", "/static/app.js").text
         assert "PR Gate" in script and "imulat" not in page + script
         assert request(server, "GET", "/static/app.css").status == 200
+
+    @pytest.mark.parametrize(
+        ("name", "kind", "start"),
+        [("logo.svg", "image/svg+xml", b"<svg "), ("icon.png", "image/png", b"\x89PNG")],
+    )
+    def test_logo_is_a_file(self, server: UIServer, name: str, kind: str, start: bytes) -> None:
+        assert f"/static/{name}" in request(server, "GET", "/").text
+        url = f"http://127.0.0.1:{server.server_address[1]}/static/{name}"
+        reply = httpx.get(url)
+        assert reply.status_code == 200 and reply.headers["content-type"] == kind
+        assert reply.content.startswith(start)
 
     def test_t3_is_offered_only_as_an_option(self, server: UIServer) -> None:
         script = request(server, "GET", "/static/app.js").text

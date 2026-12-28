@@ -69,6 +69,8 @@ _KEY_ENVS = {
 _STATIC = {
     "/static/app.css": ("app.css", "text/css; charset=utf-8"),
     "/static/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/static/logo.svg": ("logo.svg", "image/svg+xml"),
+    "/static/icon.png": ("icon.png", "image/png"),
 }
 _SECURITY_HEADERS = {
     "Content-Security-Policy": (
