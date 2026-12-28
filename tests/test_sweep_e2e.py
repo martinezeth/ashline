@@ -83,18 +83,18 @@ def _receipt(repo: Path) -> dict:
 class TestScanFailuresAreNotCleanResults:
     def test_missing_path(self, tmp_path: Path) -> None:
         result = runner.invoke(app, ["scan", str(tmp_path / "nope")])
-        assert result.exit_code == 2 and "No secrets" not in result.output
+        assert result.exit_code == 2 and "No known key" not in result.output
 
     def test_not_a_git_repo(self, tmp_path: Path) -> None:
         (tmp_path / "a.py").write_text(f'k = "{GH}"\n')
         result = runner.invoke(app, ["scan", str(tmp_path)])
-        assert result.exit_code == 2 and "No secrets" not in result.output
+        assert result.exit_code == 2 and "No known key" not in result.output
 
     def test_bad_commit_range(self, repo: Path) -> None:
         (repo / "a.py").write_text("x = 1\n")
         _commit(repo)
         result = runner.invoke(app, ["scan", str(repo), "--log-opts", "no-such-ref"])
-        assert result.exit_code == 2 and "No secrets" not in result.output
+        assert result.exit_code == 2 and "No known key" not in result.output
 
 
 @needs_gitleaks
@@ -132,7 +132,7 @@ class TestScanReadsTheWholeRepository:
         (repo / "a.py").write_text(f'k = "{GH}"\n')
         _commit(repo)
         result = runner.invoke(app, ["scan", str(repo)])
-        assert result.exit_code == 2 and "No secrets" not in result.output
+        assert result.exit_code == 2 and "No known key" not in result.output
         assert "no commits" in result.output
 
     @pytest.mark.parametrize("rule", ["*.txt -diff", "*.txt binary", "*.txt diff=hidden"])
@@ -1275,7 +1275,10 @@ class TestExitCodesAndJson:
         _git(clean, "-c", "user.name=T", "-c", "user.email=t@e.c", "commit", "--allow-empty",
              "-m", "x")
         result = runner.invoke(app, ["scan", str(clean)])
-        assert result.exit_code == 0 and "No secrets found" in result.output
+        assert result.exit_code == 0 and "No known key patterns found" in result.output
+        assert "does not prove there are none" in result.output
+        result = runner.invoke(app, ["sweep", str(clean)])
+        assert result.exit_code == 0 and "does not prove there are none" in result.output
         result = runner.invoke(app, ["scan", str(clean), "--json"])
         assert result.exit_code == 0 and json.loads(result.stdout) == {"count": 0, "findings": []}
 

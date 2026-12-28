@@ -173,23 +173,32 @@ class TestAgreement:
                 "ran": False, "keys": 2, "sends_to": ["api.github.com", "api.stripe.com"],
             }
 
-    @pytest.mark.parametrize("answer", ["", "\n", "n\n", "y\n"])
+    @pytest.mark.parametrize(
+        ("answer", "sent"),
+        [("", []), ("\n\n", []), ("n\nn\n", []), ("y\ny\n", ["api.github.com", "api.stripe.com"]),
+         ("y\n\n", ["api.github.com"]), ("n\ny\n", ["api.stripe.com"]),
+         # Stopped at the second question, for example with Ctrl+C: nothing is sent at all.
+         ("y\n", [])],
+    )
     @respx.mock
     def test_question(
-        self, leaky: Path, monkeypatch: pytest.MonkeyPatch, answer: str
+        self, leaky: Path, monkeypatch: pytest.MonkeyPatch, answer: str, sent: list[str]
     ) -> None:
         monkeypatch.setattr("ashline.cli._can_ask", lambda: True)
         respx.get(GITHUB_API).mock(return_value=httpx.Response(401))
         respx.get("https://api.stripe.com/v1/balance").mock(return_value=httpx.Response(500))
         result = runner.invoke(app, ["sweep", str(leaky)], input=answer)
-        asked = result.output.index("Send the keys to these addresses?")
+        asked = result.output.index("Send SEC-001 (github) to api.github.com?")
         for told in ("api.github.com", "api.stripe.com", "never to an Ashline server",
                      "SEC-001 (github) goes to api.github.com",
                      "SEC-002 (stripe) goes to api.stripe.com",
                      "--no-verify skips this check"):
             assert told in result.output[:asked]
-        assert respx.calls.call_count == (2 if answer == "y\n" else 0)
-        assert ("No key was sent to a provider" in result.output) is (answer != "y\n")
+        assert [call.request.url.host for call in respx.calls] == sent
+        assert ("No key was sent to a provider" in result.output) is not bool(sent)
+        if len(sent) == 1:
+            held = "SEC-002" if "github" in sent[0] else "SEC-001"
+            assert f"Not proven revoked: {held}" in result.output
         assert (leaky / ".ashline" / "receipt.json").is_file()
 
     @respx.mock
@@ -210,7 +219,7 @@ class TestAgreement:
         _git(leaky, "remote", "set-url", "origin", "https://git.example.com/acme/demo.git")
         result = runner.invoke(app, ["sweep", str(leaky)], input="n\n")
         told = "SEC-001: not sent, Ashline cannot tell who issued this key"
-        assert told in result.output[: result.output.index("Send the keys")]
+        assert told in result.output[: result.output.index("Send SEC-002 (stripe) to")]
         assert respx.calls.call_count == 0
 
     def test_vault_or_model_is_never_called_offline(

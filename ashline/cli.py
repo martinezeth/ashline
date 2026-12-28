@@ -62,6 +62,15 @@ def _fail(message: str, code: int = 1) -> NoReturn:
     raise typer.Exit(code)
 
 
+def _print_nothing_found() -> None:
+    console.print("[green]No known key patterns found.[/green]")
+    console.print(
+        "[dim]This does not prove there are none: gitleaks can miss an unusual key. You can add "
+        "your own rules in .gitleaks.toml.[/dim]",
+        soft_wrap=True,
+    )
+
+
 def _print_json(data: dict[str, Any]) -> None:
     typer.echo(json.dumps(data, indent=2))
 
@@ -93,7 +102,7 @@ def scan(
         raise typer.Exit(1 if findings else 0)
 
     if not findings:
-        console.print("[green]No secrets found.[/green]")
+        _print_nothing_found()
         raise typer.Exit(0)
 
     table = Table(title="Leaked Secrets Found")
@@ -292,7 +301,7 @@ def _sweep(options: _SweepOptions, data: dict[str, Any]) -> None:
 
     if not findings:
         data.update(count=0, findings=[])
-        console.print("[green]No secrets found. Nothing to sweep.[/green]")
+        _print_nothing_found()
         raise typer.Exit(0)
 
     console.print(f"[yellow]Found {len(findings)} secret(s). Starting sweep...[/yellow]")
@@ -446,7 +455,10 @@ def _sweep(options: _SweepOptions, data: dict[str, Any]) -> None:
 
 
 def _agreed(plan: CheckPlan, options: _SweepOptions) -> bool:
-    """Say what a check would send and where. True if the user agreed to it."""
+    """Say what a check would send and where. True if the user agreed to send any key.
+
+    Takes the keys that the user held back out of plan.
+    """
     from ashline.engine import SKIP_REASONS
 
     console.print("\n[bold]Deterministic Check (optional):[/bold]")
@@ -475,9 +487,18 @@ def _agreed(plan: CheckPlan, options: _SweepOptions) -> bool:
         console.print("\n[bold]Press Enter after rotating your keys to verify...[/bold]")
         input()
         return True
-    console.print("\n[bold]Revoke the old keys first, then answer.[/bold]")
+    console.print("\n[bold]Revoke the old keys first, then answer for each key.[/bold]")
+    console.print("  Type y and press Enter to send it. Enter alone means no.")
     try:
-        return typer.confirm("Send the keys to these addresses?", default=False)
+        chosen = [
+            key
+            for key in plan.keys
+            if typer.confirm(
+                f"Send {', '.join(key.handles)} ({key.provider}) to {', '.join(key.hosts)}?",
+                default=False,
+            )
+        ]
+        return plan.keep(lambda key: key in chosen)
     except typer.Abort:
         # Ctrl+C or no answer is a no. The code is already fixed, so the receipt still follows.
         console.print()

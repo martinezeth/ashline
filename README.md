@@ -18,7 +18,7 @@ Replacing a leaked key in code does not turn the key off. Ashline handles both h
 >
 > - **What is sent:** each old key, and its replacement if you put one in the vault, over HTTPS. AWS gets the access key ID and a signature, not the secret key.
 > - **Where:** straight to the API of the company that issued the key, such as `api.github.com` or `api.stripe.com`, to test if it still works. [Every address is listed here](#deterministic-check). Nothing goes to an Ashline server. There is none.
-> - **When:** only after Ashline has shown you the exact addresses and you agreed: a pop-up with a checkbox for each key in the web UI, a yes or `--verify` in the terminal. Only the keys you tick are sent.
+> - **When:** only after Ashline has shown you the exact addresses and you agreed: a pop-up with a checkbox for each key in the web UI, or a yes for each key in the terminal. `--verify` agrees to all of them at once.
 > - **How to opt out:** use `ashline sweep --no-verify`, or click **Cancel** in the pop-up. Finding, storing and rewriting keys all work without the check.
 >
 > With `--no-verify`, the local `.env` vault and no model, nothing leaves your computer. The 1Password and AWS vaults and an [optional model](#optional-bring-your-own-model-beta) use the network, and are off unless you choose them. If your company has rules about sending credentials to outside services, ask before you agree to a check.
@@ -84,7 +84,7 @@ JSON output holds handles, fingerprints, locations and statuses, never a detecte
 
 | Command | 0 | 1 | 2 |
 |---------|---|---|---|
-| `scan` | No secrets found | Secrets found | Could not run: invalid path or gitleaks failure |
+| `scan` | No known key patterns found | Secrets found | Could not run: invalid path or gitleaks failure |
 | `sweep` | No old key is known to be live | An old key is still live | Could not run: invalid path, vault, or signing key. Or the vault failed during the check |
 | `verify` | Signature valid and every old key revoked | Anything else, including a missing receipt | Invalid command-line options |
 
@@ -110,7 +110,7 @@ flowchart LR
 - **Store.** Each old value goes into the vault and is read back before any code changes. Existing entries are never overwritten: a numbered name such as `GITHUB_TOKEN_2` is used instead. Ashline remembers which entry it used in `~/.config/ashline/vault-names.json`, which holds keyed hashes of the values, not the values.
 - **Rewrite.** Each hardcoded value becomes an environment variable lookup in the file's language. This covers Python, JavaScript, TypeScript, shell, Go, Ruby, Java, Kotlin, PHP and C#. A model's suggestion is used only if it is a plain lookup. In the last six, a key inside a longer string, or where only a constant is allowed, gets a `${VAR}` placeholder and a warning. JSON, TOML, Kubernetes Secrets and unrecognised files get a `${VAR}` placeholder and a warning, because most loaders do not expand it. If a rewrite could break a file, for example a string inside `${...}` in a JavaScript template, the file stays as it is and Ashline tells you to edit it by hand.
 - **Rotate.** Ashline prints the provider's console link. Put the new key in the same vault entry to have it checked too. For a value that is only in git history and that Ashline never stored, there is no entry to check, and the receipt has `null` as its `env_var`.
-- **Agree or skip.** Everything up to here is done without sending a key to a provider. Before the check, `ashline sweep` prints each key it would send with its hostname, such as `api.github.com`, and the keys it will not send, then asks. One answer covers all of them. The answer is no unless you say yes. In scripts, with `--json` or with `--yes`, nothing is sent unless you add `--verify`. With `--no-verify` it does not ask and sends no key.
+- **Agree or skip.** Everything up to here is done without sending a key to a provider. Before the check, `ashline sweep` prints each key it would send with its hostname, such as `api.github.com`, and the keys it will not send, then asks about each key by itself. The answer is no unless you type `y`, and nothing is sent until you have answered for every key. In scripts, with `--json` or with `--yes`, nothing is sent unless you add `--verify`. With `--no-verify` it does not ask and sends no key.
 - **Check.** If you agreed, each key goes over HTTPS straight to the API of the company that issued it, to test if it still works.
 - **Sign.** Results go into `.ashline/receipt.json` and `.ashline/receipt.md`.
 
