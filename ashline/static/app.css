@@ -256,9 +256,7 @@ select.field{font:13px var(--sans);width:100%}
 .banner.wait strong{color:#f0c06a}.banner.wait p{color:#dccdb0}
 .banner p{overflow-wrap:anywhere}
 .banner .btn{margin-left:auto}
-/* What Check Keys sends: a line beside the button, and the question it asks first */
-#sends{max-width:360px;font-size:12px;line-height:16px;text-align:right;color:var(--text-2);overflow-wrap:anywhere;margin-left:6px}
-#sends b{color:var(--text);font-weight:500}
+/* The question Check Keys asks first */
 #ask{width:520px;max-width:calc(100vw - 24px);margin:auto;border:1px solid var(--line-strong);border-radius:12px;background:var(--panel);color:var(--text);box-shadow:0 24px 64px rgba(0,0,0,.6)}
 #ask::backdrop{background:rgba(0,0,0,.62)}
 #ask[open]{animation:show .12s ease-out}
@@ -353,9 +351,6 @@ select.field{font:13px var(--sans);width:100%}
   .tab{height:40px}.tab[aria-selected=true]::after{bottom:0}
   .bar{position:sticky;top:0;background:var(--bg)}
   .bar .grow{flex:1 0 100%;height:0;margin-top:-8px}
-  /* On a row of its own, above the buttons. */
-  .bar .sel,.bar .grow{order:-2}
-  #sends{order:-1;flex:1 0 100%;max-width:none;margin:0;text-align:left}
   main,#v1,.detail,.side{display:block;overflow:visible}
   #v1{display:flex;flex-direction:column}
   /* The list first, then the change, then the steps and the note. */

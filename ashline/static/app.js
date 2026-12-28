@@ -341,11 +341,6 @@ const sendable = () => D.findings.length ? D.check_plan.keys : [];
 const agreed = () => sendable().every(k => S.agreed.includes(k.id));
 const listed = items => items.length > 1 ? `${items.slice(0, -1).join(", ")} and ${items.at(-1)}` : items[0] || "";
 const hostList = hosts => listed(hosts.map(h => `<b class="mono">${esc(h)}</b>`));
-function sendsLine() {
-  const n = sendable().length;
-  if (!n) return "No key will be sent: Ashline cannot check any of these keys.";
-  return `Check Keys ${agreed() ? "sends" : "asks first, then sends"} ${agreed() || n === 1 ? "" : "up to "}${plural(n, "key")} over HTTPS to ${hostList(D.check_plan.hosts)}`;
-}
 /* Which key it is and where it was found, for one or more findings that share it. */
 function keyLabel(findings) {
   const names = [...new Set(findings.map(nameOf))], places = [...new Set(findings.map(f => `${f.file_path}:${f.line}`))];
@@ -407,8 +402,6 @@ function renderShell() {
   $("#fix").title = pending ? "Rewrite the files, store the old values in the vault and sign a receipt." : "Show the change. Nothing is written until you apply it.";
   $("#cancel").hidden = !pending || D.preview.auto; $("#cancel").disabled = !!S.busy;
   face("#runCheck", "check", "Check Keys", "Checking…", I.play, !D.findings.length);
-  $("#sends").hidden = !D.findings.length;
-  $("#sends").innerHTML = sendsLine();
   // The next step stands out.
   $("#fix").classList.toggle("main", fixable());
   const allRevoked = D.findings.every(f => f.old_key_status === "revoked");

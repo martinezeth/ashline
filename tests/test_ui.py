@@ -753,9 +753,7 @@ class TestAgreement:
         assert {f["console_url"] for f in github} == {None}
         assert state["check_plan"]["hosts"] == ["api.stripe.com"]
 
-    def test_page_shows_it_beside_the_button(self, server: UIServer) -> None:
-        page = request(server, "GET", "/").text
-        assert page.index('id="sends"') < page.index('id="runCheck"') < page.index("<main>")
+    def test_first_click_asks(self, server: UIServer) -> None:
         script = request(server, "GET", "/static/app.js").text
         assert "if (!agreed()) { askToSend(); return; }" in script
         assert "will leave your computer" in script

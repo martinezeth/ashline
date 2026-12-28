@@ -186,7 +186,7 @@ ashline ui .                 # http://127.0.0.1:4319
 ashline ui . --port 5000 --no-open
 ```
 
-**Opening the UI and clicking Apply Fix send no key to a provider.** A line beside **Check Keys** always says how many keys it sends and where, for example "Check Keys asks first, then sends 1 key over HTTPS to api.github.com". The first click sends nothing. It opens a pop-up that lists each key with the address it would go to, and names the keys that are not sent to anyone. Nothing is ticked, and only the keys you tick are sent. The page asks again after a reload, and whenever there is a key you have not agreed to send. A key you leave out counts as not proven revoked.
+**Opening the UI and clicking Apply Fix send no key to a provider.** The first click on **Check Keys** sends nothing. It opens a pop-up that lists each key with the address it would go to, and names the keys that are not sent to anyone. Nothing is ticked, and only the keys you tick are sent. The page asks again after a reload, and whenever there is a key you have not agreed to send. A key you leave out counts as not proven revoked.
 
 The UI runs the same engine as the CLI: findings and redacted diffs, the Deterministic Check (**Check Keys**), and the receipt with a preview of the PR comment. It scans when it opens and shows the fix right away. Nothing is written until you click **Apply Fix**. With the 1Password or AWS vault, you click **Preview Fix** first.
 
