@@ -32,6 +32,12 @@ app = typer.Typer(
 )
 console = Console()
 
+# The logo and the name.
+_BANNER = """\
+    ▄▄▄▄     ▄▀█ █▀ █ █ █   █ █▄ █ █▀▀
+▄▄▄ ████ ▄   █▀█ ▄█ █▀█ █▄▄ █ █ ▀█ ██▄
+▄▄▄▄▄▄▄▄▄▄   """
+
 _SCAN_EXIT_CODES = (
     "Exit codes: 0 no secrets found, 1 secrets found, 2 the scan could not run "
     "(invalid path or gitleaks failure)."
@@ -580,6 +586,7 @@ def ui(
 
     if vault not in VAULT_NAMES:
         _fail(f"Unknown vault: {vault}. Use local, 1password, or aws.", code=2)
+    _print_banner()
     console.print("[dim]Scanning...[/dim]")
     try:
         session = Session(path, vault=vault)
@@ -652,6 +659,17 @@ def _in_terminal() -> bool:
     return sys.stdout.isatty()
 
 
+def _print_banner() -> None:
+    """Greet a person. Programs, narrow windows and terminals without block characters get none."""
+    if not _in_terminal() or console.width < 50:
+        return
+    try:
+        _BANNER.encode(sys.stdout.encoding or "ascii")
+    except (UnicodeEncodeError, LookupError):
+        return
+    console.print(f"\n[bold]{_BANNER}[/bold][dim]v{__version__}[/dim]\n", highlight=False)
+
+
 @app.callback(invoke_without_command=True)
 def main(
     ctx: typer.Context,
@@ -664,6 +682,7 @@ def main(
     if ctx.invoked_subcommand is None:
         # Told to "run ashline", a coding agent runs just that and reads the output through a pipe.
         if _in_terminal():
+            _print_banner()
             console.print(ctx.get_help())
         else:
             agent()

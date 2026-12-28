@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import httpx
 import pytest
+from rich.console import Console
 from typer.testing import CliRunner
 
 from ashline.cli import app
@@ -511,3 +512,34 @@ def test_install_hints_use_the_package_name() -> None:
         for hint in re.findall(r"pipx inject (\S+)", path.read_text())
     ]
     assert hints and set(hints) == {name}
+
+
+class TestBanner:
+    ART = "█▀█ ▄█ █▀█ █▄▄ █ █ ▀█ ██▄"
+
+    def _plain(self, monkeypatch: pytest.MonkeyPatch, terminal: bool, **env: str) -> str:
+        monkeypatch.setattr("ashline.cli._in_terminal", lambda: terminal)
+        monkeypatch.setattr("ashline.cli.console", Console(width=int(env.get("COLUMNS", "100"))))
+        return runner.invoke(app, [], env=env).output
+
+    def test_only_a_person_sees_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        shown = self._plain(monkeypatch, True)
+        assert self.ART in shown and "v0." in shown and "Usage" in shown
+        assert self.ART not in self._plain(monkeypatch, False)
+
+    def test_not_in_a_narrow_window(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        assert self.ART not in self._plain(monkeypatch, True, COLUMNS="49")
+
+    def test_terminal_without_block_characters(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("ashline.cli._in_terminal", lambda: True)
+        result = CliRunner(charset="ascii").invoke(app, [], env={"NO_COLOR": "1"})
+        assert self.ART not in result.output and not isinstance(
+            result.exception, UnicodeEncodeError
+        ), result.exception
+
+    @pytest.mark.parametrize("command", ["scan", "sweep", "verify"])
+    def test_not_before_results(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, command: str
+    ) -> None:
+        monkeypatch.setattr("ashline.cli._in_terminal", lambda: True)
+        assert self.ART not in runner.invoke(app, [command, str(tmp_path)]).output
