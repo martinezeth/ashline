@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from ashline.rewriter import is_dotenv, normalize_newlines, redact_snippet
+from ashline.rewriter import JS_EXTS, is_dotenv, normalize_newlines, redact_snippet
 from ashline.scanner import Finding
 from ashline.wire import LeakGuard
 
@@ -148,6 +148,36 @@ def redacted_rows(
     starts += [0] * (len(rows) - len(starts))
     for row, start in zip(rows, starts):
         row[3] = _cut(row[3], start)
+    return rows
+
+
+def current_rows(
+    path: str, text: str, env_var: str, findings: list[Finding], guard: LeakGuard
+) -> list[list[Any]] | None:
+    """Rows as in redacted_rows, with "+" for each line of text that reads env_var.
+
+    Empty if no line does. None if a secret would still show.
+    """
+    name = re.escape(env_var)
+    lookup = rf"""env\w*(?:\.\w+)?\s*[\[(]\s*(["']){name}\1|\benv\.{name}(?!\w)"""
+    if Path(path).suffix.lower() not in {*JS_EXTS, ".py"}:
+        # In those languages ${NAME} and {NAME} are a variable of the program.
+        lookup += rf"|\$\{{?{name}(?!\w)"
+    lines, numbers = _lines(text, findings, is_dotenv(Path(path).name))
+    reads = {i for i, line in enumerate(lines) if re.search(lookup, line, re.IGNORECASE)}
+    near = {n for i in reads for n in range(i - _CONTEXT, i + _CONTEXT + 1)}
+    rows: list[list[Any]] = []
+    last = -1
+    for i in sorted(near & set(range(len(lines)))):
+        if rows and i != last + 1:
+            rows.append(["@", None, None, ""])
+        rows.append(["+" if i in reads else "=", None, numbers[i], lines[i]])
+        last = i
+    # Checked before long lines are cut, as above.
+    if guard.contains_secret("\n".join(row[3] for row in rows)):
+        return None
+    for row in rows:
+        row[3] = _cut(row[3])
     return rows
 
 

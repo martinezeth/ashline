@@ -44,7 +44,7 @@ def redact_snippet(source: str, findings: list[Finding]) -> str:
     return result
 
 
-_JS_EXTS = frozenset({".js", ".ts", ".jsx", ".tsx", ".mjs", ".cjs", ".mts", ".cts"})
+JS_EXTS = frozenset({".js", ".ts", ".jsx", ".tsx", ".mjs", ".cjs", ".mts", ".cts"})
 _SHELL_EXTS = frozenset({".sh", ".bash", ".zsh"})
 # Formats whose usual loaders do not expand ${VAR} by themselves.
 _NO_EXPANSION_EXTS = frozenset({".json", ".toml"})
@@ -163,7 +163,7 @@ def _approved_snippet(snippet: str, env_var: str, ext: str) -> str | None:
         _PY_SNIPPETS
         if ext == ".py"
         else _JS_SNIPPETS
-        if ext in _JS_EXTS
+        if ext in JS_EXTS
         else _SNIPPETS_BY_EXT.get(ext, _OTHER_SNIPPETS)
     )
     normalized = snippet.strip().replace("'", '"')
@@ -575,7 +575,7 @@ def _replace_secret_in_content(
                 return candidate, None
         return content, _BY_HAND
 
-    if ext in _JS_EXTS:
+    if ext in JS_EXTS:
         whole_js = snippet or f"process.env.{env_var}"
         rewritten = _rewrite_js(content, secret, env_var, whole_js, jsx=ext not in _NO_JSX_EXTS)
         return (content, _BY_HAND) if rewritten is None else (rewritten, None)

@@ -35,7 +35,6 @@ SECRETS = (GH, STRIPE, GH_NEW, MODEL_KEY, UNDETECTED)
 GITHUB_API = "https://api.github.com/user"
 STRIPE_API = "https://api.stripe.com/v1/balance"
 STRIPE_DEAD = httpx.Response(401, json={"error": {"code": "api_key_expired"}})
-LLM_URL = "https://api.openai.com/v1/chat/completions"
 
 
 def _git(repo: Path, *args: str) -> None:
@@ -124,7 +123,7 @@ def request(
     return reply
 
 
-POSTS = ["/api/scan", "/api/guard", "/api/sweep/preview", "/api/sweep/apply",
+POSTS = ["/api/scan", "/api/sweep/preview", "/api/sweep/apply",
          "/api/sweep/cancel", "/api/check", "/api/t3/send"]
 
 
@@ -241,18 +240,6 @@ class TestPage:
         assert "PR Gate" in script and "imulat" not in page + script
         assert request(server, "GET", "/static/app.css").status == 200
 
-    def test_rewriter_starts_deterministic(self, server: UIServer) -> None:
-        page = request(server, "GET", "/").text
-        script = request(server, "GET", "/static/app.js").text
-        assert "Rewriter</span>" in page and "BYO Model" not in page
-        assert 'const DETERMINISTIC = "Deterministic (No LLM)";' in script
-        assert '<option value="">Deterministic (No LLM)</option>' in page
-        assert 'id="rewriter"' in page and "btnModel" not in page
-        # The starting state is the built-in rewrite, and only the user's menu choice changes it.
-        assert 'vault: null, provider: "",' in script
-        assert 'provider: "", model: "", custom: false' in script
-        assert "default_provider" not in script
-
     def test_t3_is_offered_only_as_an_option(self, server: UIServer) -> None:
         script = request(server, "GET", "/static/app.js").text
         assert script.count("D.t3_installed ? t3Btn(") == script.count("t3Btn(") == 2
@@ -262,10 +249,6 @@ class TestPage:
         assert Session(str(repo)).token != Session(str(repo)).token
 
 
-def _model(edits: list[dict[str, str]]) -> httpx.Response:
-    return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(edits)}}]})
-
-
 class TestFlow:
     def test_every_endpoint_through_a_whole_sweep(self, server: UIServer, repo: Path) -> None:
         """request() scans each reply for every planted value and its encodings."""
@@ -273,30 +256,18 @@ class TestFlow:
         assert state["repo"] == "acme/demo" and state["gate"] == "none"
         assert {f["provider"] for f in state["findings"]} == {"github", "stripe"}
         assert all(f["fingerprint"].startswith("hmac-sha256:") for f in state["findings"])
-        openai = next(p for p in state["providers"] if p["id"] == "openai")
-        assert openai["model"] == ""
 
         before = {p.name: p.read_bytes() for p in repo.iterdir() if p.is_file()}
-        body = {"provider": "openai", "model": "test-model"}
-        inspected = request(server, "POST", "/api/guard", body).json["request"]
-        assert inspected["sent"] is False and inspected["host"] == "api.openai.com"
-
-        pay = next(f for f in state["findings"] if f["file_path"] == "pay.py")["handle"]
-        edits = [{"handle": pay, "env_var": "PAY_KEY", "snippet": 'os.environ["PAY_KEY"]'}]
-        with respx.mock:
-            llm = respx.post(LLM_URL).mock(return_value=_model(edits))
-            state = request(server, "POST", "/api/sweep/preview", body).json
-        preview = state["preview"]
-        assert json.loads(llm.calls[0].request.content) == preview["request"]["body"]
-        assert preview["request"]["sent"] and not preview["request"]["blocked"]
+        preview = request(server, "POST", "/api/sweep/preview").json["preview"]
         assert {f["file"] for f in preview["files"]} == {"app.py", "pay.py", ".env.example"}
-        assert any('os.environ["PAY_KEY"]' in r[3] for f in preview["files"] for r in f["rows"])
+        rows = [r[3] for f in preview["files"] for r in f["rows"]]
+        assert any('os.environ["STRIPE_API_KEY"]' in text for text in rows)
         assert {p.name: p.read_bytes() for p in repo.iterdir() if p.is_file()} == before
         assert not (repo / ".ashline").exists()
 
         state = request(server, "POST", "/api/sweep/apply", {"plan_id": preview["plan_id"]}).json
         assert GH not in (repo / "app.py").read_text()
-        assert "PAY_KEY" in (repo / "pay.py").read_text()
+        assert "STRIPE_API_KEY" in (repo / "pay.py").read_text()
         assert GH in (repo / ".env").read_text() and ".env" in (repo / ".gitignore").read_text()
         assert state["gate"] == "blocked" and state["summary"]["in_working_tree"] == 0
 
@@ -347,13 +318,6 @@ class TestFlow:
             state = request(server, "POST", "/api/check").json
         assert state["receipt_written"] is False and not (repo / ".ashline").exists()
         assert state["summary"]["live"] == 3
-
-    def test_model_failure_falls_back(self, server: UIServer) -> None:
-        with respx.mock:
-            respx.post(LLM_URL).mock(return_value=httpx.Response(500, text=GH))
-            body = {"provider": "openai", "model": "test-model"}
-            preview = request(server, "POST", "/api/sweep/preview", body).json["preview"]
-        assert "HTTP 500" in preview["model_error"] and preview["files"]
 
     def test_diff_with_an_encoded_secret_is_withheld(self, repo: Path) -> None:
         encoded = base64.b64encode(GH.encode()).decode()
@@ -439,10 +403,9 @@ class TestTrackedVaultFile:
         before = _files(repo)
         with respx.mock(assert_all_called=False) as router:
             anything = router.route().mock(return_value=httpx.Response(500))
-            for body in ({}, {"provider": "openai", "model": "test-model"}):
-                reply = request(server, "POST", "/api/sweep/preview", body)
-                assert reply.status == 409
-                assert "git rm --cached .env" in reply.json["error"]
+            reply = request(server, "POST", "/api/sweep/preview")
+            assert reply.status == 409
+            assert "git rm --cached .env" in reply.json["error"]
         assert not anything.called
         assert _files(repo) == before and not (repo / ".ashline").exists()
         assert request(server, "GET", "/api/state").json["preview"] is None
@@ -508,34 +471,10 @@ class TestTrackedVaultFile:
 
     def test_page_wording(self, server: UIServer) -> None:
         script = request(server, "GET", "/static/app.js").text
-        assert script.count("D.vault_file_tracked ?") == 4
+        assert script.count("D.vault_file_tracked ?") == 2
+        assert "return D.vault_file_tracked\n" in script
         assert "Kept in .env (Local Vault)" in script
         assert "Ashline does not rewrite .env because it is the local vault." in script
-
-
-class TestDeterministicDefault:
-    def test_environment_never_selects_a_model(
-        self, server: UIServer, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        for name in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "XAI_API_KEY", "ASHLINE_API_KEY"):
-            monkeypatch.setenv(name, MODEL_KEY)
-        monkeypatch.setenv("ASHLINE_PROVIDER", "anthropic")
-        monkeypatch.setenv("ASHLINE_BASE_URL", "http://llm.test/v1")
-        state = request(server, "GET", "/api/state").json
-        assert "default_provider" not in state
-        assert [p["id"] for p in state["providers"]] == [
-            "openai", "anthropic", "gemini", "xai", "openai-compatible",
-        ]
-        assert "Ollama" in state["providers"][-1]["label"]
-        # What the page sends while the picker is on its default: no provider at all.
-        assert request(server, "POST", "/api/guard").json["request"] is None
-        with respx.mock(assert_all_called=False) as router:
-            anything = router.route().mock(return_value=httpx.Response(500))
-            preview = request(server, "POST", "/api/sweep/preview").json["preview"]
-        assert not anything.called
-        assert preview["request"] is None and preview["model_error"] is None
-        rows = [row[3] for f in preview["files"] for row in f["rows"]]
-        assert any('os.environ["GITHUB_TOKEN"]' in text for text in rows)
 
 
 class TestStandalone:
@@ -622,112 +561,168 @@ class TestT3Endpoints:
         assert reply["deep_link"].startswith("t3code://new?")
 
 
-class TestModelRequired:
-    @pytest.mark.parametrize(
-        "body", [{"provider": "openai"}, {"provider": "openai", "model": "  "}]
-    )
-    def test_provider_without_model_is_refused(
-        self, server: UIServer, repo: Path, monkeypatch: pytest.MonkeyPatch, body: dict[str, str]
-    ) -> None:
-        monkeypatch.delenv("ASHLINE_MODEL", raising=False)
-        before = {p.name: p.read_bytes() for p in repo.iterdir() if p.is_file()}
-        for path in ("/api/guard", "/api/sweep/preview"):
-            reply = request(server, "POST", path, body)
-            assert reply.status == 400
-            assert "--model (or ASHLINE_MODEL) is required" in reply.json["error"]
-        assert {p.name: p.read_bytes() for p in repo.iterdir() if p.is_file()} == before
+class TestNoModel:
+    """The web UI never talks to a model. Only the CLI can."""
 
-    def test_provider_list_carries_no_default_model(
+    def test_page_and_state_offer_none(self, server: UIServer) -> None:
+        shown = "".join(request(server, "GET", p).text for p in ("/", "/static/app.js"))
+        for gone in ("Rewriter", "rewriter", "customProvider", "Model Request", "No Model"):
+            assert gone not in shown
+        state = request(server, "GET", "/api/state").json
+        assert "providers" not in state and "model_catalog" not in state
+        assert request(server, "POST", "/api/guard").status == 404
+
+    def test_a_named_model_is_ignored(
         self, server: UIServer, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.delenv("ASHLINE_MODEL", raising=False)
-        state = request(server, "GET", "/api/state").json
-        assert all(p["model"] == "" for p in state["providers"])
+        monkeypatch.setenv("ASHLINE_PROVIDER", "anthropic")
+        monkeypatch.setenv("ASHLINE_BASE_URL", "http://llm.test/v1")
+        body = {"provider": "openai", "model": "test-model"}
+        with respx.mock(assert_all_called=False) as router:
+            anything = router.route().mock(return_value=httpx.Response(500))
+            preview = request(server, "POST", "/api/sweep/preview", body).json["preview"]
+        assert not anything.called and "request" not in preview
+        rows = [row[3] for f in preview["files"] for row in f["rows"]]
+        assert any('os.environ["GITHUB_TOKEN"]' in text for text in rows)
+
+
+class TestAutomaticPreview:
+    def test_page_asks_for_it_only_with_the_local_vault(self, server: UIServer) -> None:
         script = request(server, "GET", "/static/app.js").text
-        # Only the Custom / Local choice shows a model ID field.
-        assert '"#modelId").hidden = !S.custom;' in script
+        guard = 'if (S.busy || D.preview || !fixable() || S.vault !== "local") return;'
+        assert guard in script
+        assert '$("#cancel").hidden = !pending || D.preview.auto;' in script
+
+    def test_state_says_who_asked_even_after_a_reload(self, server: UIServer) -> None:
+        for body, auto in (({"auto": True}, True), ({}, False), ({"auto": "yes"}, False)):
+            request(server, "POST", "/api/sweep/preview", body)
+            assert request(server, "GET", "/api/state").json["preview"]["auto"] is auto
+
+    def test_it_writes_nothing(self, server: UIServer, repo: Path) -> None:
+        before = _files(repo)
+        request(server, "POST", "/api/sweep/preview", {"auto": True})
+        assert _files(repo) == before and not (repo / ".ashline").exists()
+
+    def test_new_preview_after_a_file_changed(self, server: UIServer, repo: Path) -> None:
+        plan = request(server, "POST", "/api/sweep/preview", {"auto": True}).json["preview"]
+        (repo / "app.py").write_text(f'moved = 1\nTOKEN = "{GH}"\n')
+        refused = request(server, "POST", "/api/sweep/apply", {"plan_id": plan["plan_id"]})
+        assert refused.status == 409 and "new preview" in refused.json["error"]
+        assert request(server, "GET", "/api/state").json["preview"] is None
+        plan = request(server, "POST", "/api/sweep/preview", {"auto": True}).json["preview"]
+        body = {"plan_id": plan["plan_id"]}
+        assert request(server, "POST", "/api/sweep/apply", body).status == 200
+        assert "moved = 1" in (repo / "app.py").read_text()
 
 
-class TestModelCatalog:
-    """The Rewriter dropdown lists common models per provider; nothing is preselected."""
+class TestPromptFollowsTheState:
+    def _prompt(self, server: UIServer, query: str = "") -> str:
+        text: str = request(server, "GET", f"/api/t3/prompt?{query}").json["prompt"]
+        assert "ashline verify" in text
+        return text
 
-    def test_catalog_groups_verified_models_by_provider(self, server: UIServer) -> None:
-        catalog = request(server, "GET", "/api/state").json["model_catalog"]
-        assert [g["label"] for g in catalog] == ["OpenAI", "Anthropic", "Google Gemini", "xAI"]
-        by_provider = {g["id"]: [m["id"] for m in g["models"]] for g in catalog}
-        assert by_provider == {
-            "openai": ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"],
-            "anthropic": ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"],
-            "gemini": ["gemini-4-carbon", "gemini-4-neon", "gemini-helium"],
-            "xai": ["grok-4.7", "grok-4.6", "grok-4.5"],
-        }
-        assert all(m["label"] for g in catalog for m in g["models"])
-        # The catalog is a menu, not a default: no provider reports a chosen model.
-        state = request(server, "GET", "/api/state").json
-        assert all(p["model"] == "" for p in state["providers"])
+    def test_before_and_after_the_fix(self, server: UIServer) -> None:
+        before = self._prompt(server)
+        assert "Nothing has been fixed yet." in before
+        assert "until step 3 succeeds" in before.split("1. ")[1].split("2. ")[0]
+        assert "ashline sweep --dry-run --no-llm --vault local --json" in before
+        assert "3. Only when I agree, apply it:\n   ashline sweep --no-verify" in before
+        assert "list more files" not in before
+        assert "list more files" in self._prompt(server, "handle=SEC-001")
+        assert "--vault aws" in self._prompt(server, "vault=aws")
 
-    def test_dropdown_renders_one_optgroup_per_provider(self, server: UIServer) -> None:
-        script = request(server, "GET", "/static/app.js").text
-        assert "'<optgroup label=\"' + esc(g.label)" in script
-        assert "'<optgroup label=\"Custom / Local\">'" in script
-        assert "Custom Model ID (OpenAI-Compatible / Ollama / Other)..." in script
-        assert '"#rewriter").value = "";' in script
+        plan = request(server, "POST", "/api/sweep/preview").json["preview"]["plan_id"]
+        request(server, "POST", "/api/sweep/apply", {"plan_id": plan})
+        after = self._prompt(server)
+        assert "moved these leaked keys out of the code" in after
+        assert "ashline sweep" not in after and "Do not open the files" not in after
 
-    @pytest.mark.parametrize(
-        ("provider", "model", "host"),
-        [
-            ("openai", "gpt-6.2-sol", "api.openai.com"),
-            ("anthropic", "claude-sonnet-5-6", "api.anthropic.com"),
-            ("gemini", "gemini-4-neon", "generativelanguage.googleapis.com"),
-            ("xai", "grok-4.7", "api.x.ai"),
-        ],
-    )
-    def test_picking_a_listed_model_needs_no_typing(
-        self,
-        server: UIServer,
-        monkeypatch: pytest.MonkeyPatch,
-        provider: str,
-        model: str,
-        host: str,
+    def test_unknown_vault(self, server: UIServer) -> None:
+        assert request(server, "GET", "/api/t3/prompt?vault=x").status == 400
+
+    def test_key_to_fix_by_hand(self, server: UIServer, repo: Path) -> None:
+        encoded = base64.b64encode(f"user:{GH}".encode()).decode()
+        (repo / "app.py").write_text(f'TOKEN = "{GH}"\nB = "{encoded}"\n')
+        plan = request(server, "POST", "/api/sweep/preview").json["preview"]["plan_id"]
+        request(server, "POST", "/api/sweep/apply", {"plan_id": plan})
+        text = self._prompt(server)
+        assert "2 already out of the code, 1 to fix by hand." in text
+        by_hand = text.split("Fix by hand:")[1].split("Already out of the code:")[0]
+        assert "app.py" in by_hand and "pay.py" not in by_hand
+        assert 'Do not open the files under "Fix by hand".' in text
+
+
+class TestCurrentCode:
+    """What the page shows for a fixed key when there is no before and after any more."""
+
+    def _fix(self, server: UIServer) -> None:
+        plan = request(server, "POST", "/api/sweep/preview").json["preview"]["plan_id"]
+        assert request(server, "POST", "/api/sweep/apply", {"plan_id": plan}).status == 200
+
+    def _code(self, server: UIServer, file: str) -> dict[str, Any]:
+        found = server.session.state()["findings"]
+        handle = next(f["handle"] for f in found if f["file_path"] == file)
+        return request(server, "GET", f"/api/code?handle={handle}").json
+
+    def test_line_that_reads_the_variable_after_a_rescan(
+        self, server: UIServer, repo: Path
     ) -> None:
-        monkeypatch.delenv("ASHLINE_MODEL", raising=False)
-        # What the page sends after one dropdown pick: the option's provider and model ID.
-        body = {"provider": provider, "model": model, "base_url": None}
-        reply = request(server, "POST", "/api/guard", body)
-        assert reply.status == 200
-        shown = reply.json["request"]
-        assert shown["host"] == host and shown["model"] == model
-        assert shown["sent"] is False
+        self._fix(server)
+        assert request(server, "POST", "/api/scan").json["preview"] is None
+        code = self._code(server, "app.py")
+        assert code["problem"] is None
+        text = (repo / "app.py").read_text().splitlines()
+        marked = [row for row in code["rows"] if row[0] == "+"]
+        assert [row[3] for row in marked] == ['TOKEN = os.environ["GITHUB_TOKEN"]']
+        assert text[marked[0][2] - 1] == marked[0][3]
+        assert [row[3] for row in code["rows"]] == text
 
-    def test_custom_model_fallback(
-        self, server: UIServer, repo: Path, monkeypatch: pytest.MonkeyPatch
+    def test_file_is_read_again_each_time(self, server: UIServer, repo: Path) -> None:
+        self._fix(server)
+        source = (repo / "app.py").read_text()
+        (repo / "app.py").write_text("# new line\n" + source)
+        assert self._code(server, "app.py")["rows"][0][3] == "# new line"
+        (repo / "app.py").write_text("print('no lookup')\n")
+        assert self._code(server, "app.py") == {"rows": [], "problem": "not_found"}
+        (repo / "app.py").unlink()
+        assert self._code(server, "app.py") == {"rows": [], "problem": "gone"}
+
+    def test_values_in_a_dotenv_file_stay_hidden(self, server: UIServer) -> None:
+        self._fix(server)
+        # request() checks that UNDETECTED is not in the reply.
+        rows = self._code(server, ".env.example")["rows"]
+        assert [r[3] for r in rows if r[0] == "+"] == ["GITHUB_TOKEN=${GITHUB_TOKEN}"]
+
+    def test_key_put_back_is_hidden(self, server: UIServer, repo: Path) -> None:
+        self._fix(server)
+        with (repo / "app.py").open("a") as file:
+            file.write(f'OLD = "{GH}"\n')
+        assert self._code(server, "app.py")["rows"][-1][3] == 'OLD = "SEC-001"'
+        encoded = base64.b64encode(GH.encode()).decode()
+        (repo / "app.py").write_text(f'T = os.environ["GITHUB_TOKEN"]\nX = "{encoded}"\n')
+        assert self._code(server, "app.py") == {"rows": [], "problem": "withheld"}
+
+    def test_link_out_of_the_repository_is_not_followed(
+        self, server: UIServer, repo: Path
     ) -> None:
-        monkeypatch.delenv("ASHLINE_MODEL", raising=False)
-        local = {
-            "provider": "openai-compatible",
-            "model": "my-local-model",
-            "base_url": "http://localhost:11434/v1",
-        }
-        shown = request(server, "POST", "/api/guard", local).json["request"]
-        assert shown["host"] == "localhost:11434" and shown["model"] == "my-local-model"
-        # A listed provider with a model ID that is not in the catalog still works.
-        newer = {"provider": "openai", "model": "some-newer-model"}
-        assert request(server, "POST", "/api/guard", newer).json["request"]["model"] == (
-            "some-newer-model"
-        )
-        # Custom without a model ID is refused, and no file changes.
-        before = {p.name: p.read_bytes() for p in repo.iterdir() if p.is_file()}
-        reply = request(server, "POST", "/api/sweep/preview", {**local, "model": ""})
-        assert reply.status == 400
-        assert {p.name: p.read_bytes() for p in repo.iterdir() if p.is_file()} == before
+        self._fix(server)
+        outside = repo.parent / "outside.py"
+        outside.write_text('T = os.environ["GITHUB_TOKEN"]\n')
+        (repo / "app.py").unlink()
+        (repo / "app.py").symlink_to(outside)
+        assert self._code(server, "app.py") == {"rows": [], "problem": "unreadable"}
+
+    def test_unknown_finding(self, server: UIServer) -> None:
+        assert request(server, "GET", "/api/code?handle=SEC-999").status == 404
+        assert request(server, "GET", "/api/code").status == 404
 
 
 class TestWording:
     def test_old_names_are_gone(self, server: UIServer) -> None:
         shown = "".join(request(server, "GET", p).text for p in ("/", "/static/app.js"))
-        for old in ("Blind Sweep", "Run Deterministic Check", "How the result is decided"):
+        for old in ("Blind Sweep", "Check Old Keys", "Run Deterministic Check"):
             assert old not in shown
-        for new in ("Preview Fix", "Apply Fix", "Check Old Keys", "What the Results Mean"):
+        for new in ("Preview Fix", "Apply Fix", "Check Keys", "What the Results Mean"):
             assert new in shown
 
 
@@ -782,17 +777,18 @@ class TestStateFollowsTheRepository:
         # Ashline never stored these keys, so it must not name an entry for them.
         assert {f["env_var"] for f in state["findings"]} == {None}
 
-    def test_pending_names_win_after_a_check(self, server: UIServer, repo: Path) -> None:
-        body = {"provider": "openai", "model": "m"}
-        handles = [f["handle"] for f in request(server, "GET", "/api/state").json["findings"]]
-        edits = [{"handle": h, "env_var": "NAMED_BY_AI", "snippet": "x"} for h in handles]
+    def test_pending_names_win_after_a_check(
+        self, server: UIServer, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        (repo / ".env").write_text("GITHUB_TOKEN=unrelated-value\n")
+        request(server, "POST", "/api/sweep/preview")
+        monkeypatch.setattr("ashline.ui.get_vault", lambda name, root: _MemoryVault())
         with respx.mock:
-            respx.post(LLM_URL).mock(return_value=_model(edits))
             respx.get(GITHUB_API).mock(return_value=httpx.Response(200))
             respx.get(STRIPE_API).mock(return_value=httpx.Response(200))
-            request(server, "POST", "/api/sweep/preview", body)
-            state = request(server, "POST", "/api/check").json
-        assert all(f["env_var"].startswith("NAMED_BY_AI") for f in state["findings"])
+            state = request(server, "POST", "/api/check", {"vault": "aws"}).json
+        names = {f["env_var"] for f in state["findings"] if f["provider"] == "github"}
+        assert names == {"GITHUB_TOKEN_2"}
 
     def test_vault_in_use_survives_a_reload(
         self, server: UIServer, repo: Path, monkeypatch: pytest.MonkeyPatch
@@ -920,16 +916,6 @@ class TestNeverStuck:
 
         monkeypatch.setattr("ashline.engine.run_gitleaks", fail)
         assert "not installed" in request(server, "POST", "/api/scan").json["error"]
-
-    def test_model_request_blocked_by_a_header(
-        self, server: UIServer, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setenv("OPENAI_API_KEY", GH)
-        body = {"provider": "openai", "model": "m"}
-        with respx.mock(assert_all_called=False):
-            llm = respx.post(LLM_URL)
-            shown = request(server, "POST", "/api/sweep/preview", body).json["preview"]["request"]
-        assert not llm.called and shown["blocked"] is True and shown["sent"] is False
 
 
 class TestPorts:

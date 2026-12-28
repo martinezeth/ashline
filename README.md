@@ -149,9 +149,9 @@ ashline ui .                 # http://127.0.0.1:4319
 ashline ui . --port 5000 --no-open
 ```
 
-The UI runs the same engine as the CLI: findings and redacted diffs, the Leak Guard request inspector, the Deterministic Check (**Check Old Keys**), and the receipt with a preview of the PR comment. **Preview Fix** shows the change, and nothing is written until you click **Apply Fix**.
+The UI runs the same engine as the CLI: findings and redacted diffs, the Deterministic Check (**Check Keys**), and the receipt with a preview of the PR comment. It scans when it opens and shows the fix right away. Nothing is written until you click **Apply Fix**. With the 1Password or AWS vault, you click **Preview Fix** first.
 
-The **Rewriter** picker always starts on **Deterministic (No LLM)**, even when an API key or `ASHLINE_PROVIDER` is set. You can pick an LLM for messy rewrites. **Copy Prompt** gives you a redacted cleanup prompt for any coding agent.
+The UI always uses the built-in rewrite and never asks a model, even when an API key or `ASHLINE_PROVIDER` is set. To use an LLM, run `ashline sweep` with [your own model](#optional-bring-your-own-model-beta). **Copy Prompt for Agent** gives you a redacted prompt for any coding agent. It changes with what is already fixed.
 
 - It listens on `127.0.0.1` only. If port 4319 is busy, a free port is chosen. A port you pass with `--port` is never swapped.
 - It checks the `Host` header against DNS rebinding, and changes need a same-origin request with a token created for that session.
@@ -160,7 +160,7 @@ The **Rewriter** picker always starts on **Deterministic (No LLM)**, even when a
 
 ## Optional: Send to T3 Code (beta)
 
-Ashline does not need T3 Code. Scan, sweep, verify and the UI all work without it. The UI shows **Send to T3 Code** only if `t3` is on `PATH`. **Copy Prompt** is always there.
+Ashline does not need T3 Code. Scan, sweep, verify and the UI all work without it. The UI shows **Send to T3 Code** only if `t3` is on `PATH`. **Copy Prompt for Agent** is always there.
 
 If you use [T3 Code](https://github.com/pingdotgg/t3code), the UI can hand it a finding. The prompt has handles, file locations, providers, environment variable names and check results. It tells the agent not to read `.env` files or search git history for keys. If Leak Guard finds a detected secret in the prompt, nothing is sent.
 
@@ -178,9 +178,9 @@ If `t3` is missing or a send fails, you still get the prompt to copy and the lin
 
 ## Optional: bring your own model (beta)
 
-The built-in rewrite needs no model, and it is the default for `ashline sweep` and the UI. A model is used only when you turn one on with `--provider`, `--base-url`, `ASHLINE_PROVIDER` or `ASHLINE_BASE_URL`.
+The built-in rewrite needs no model, and it is the default for `ashline sweep`. The web UI always uses it. In the CLI, a model is used only when you turn one on with `--provider`, `--base-url`, `ASHLINE_PROVIDER` or `ASHLINE_BASE_URL`.
 
-Ashline does not hardcode a default model for any provider. Whenever a model is turned on, you must name it with `--model` or `ASHLINE_MODEL`. If it is missing, `ashline sweep` stops with an error before changing any file, and the UI refuses the request.
+Ashline does not hardcode a default model for any provider. Whenever a model is turned on, you must name it with `--model` or `ASHLINE_MODEL`. If it is missing, `ashline sweep` stops with an error before changing any file.
 
 | Provider | Key | Model |
 |----------|-----|-------|
@@ -198,9 +198,7 @@ ashline sweep . --provider openai --model <model-id>
 ashline sweep . --base-url http://localhost:11434/v1 --model <model-id>
 ```
 
-`ASHLINE_BASE_URL` applies to `ASHLINE_PROVIDER` and to `openai-compatible`. If you name another provider with `--provider` or in the UI, its API key goes only to that provider's own server, unless you also pass `--base-url`.
-
-In the UI, the **Rewriter** dropdown starts on **Deterministic (No LLM)**. It lists common models grouped by provider (OpenAI, Anthropic, Google Gemini, xAI), and picking one sets its provider and model ID with no typing. For local servers (Ollama, vLLM) or newer models, choose **Custom Model ID (OpenAI-Compatible / Ollama / Other)...** and enter the provider, base URL if needed, and model ID.
+`ASHLINE_BASE_URL` applies to `ASHLINE_PROVIDER` and to `openai-compatible`. If you name another provider with `--provider`, its API key goes only to that provider's own server, unless you also pass `--base-url`.
 
 If the model fails, Ashline falls back to its built-in rewrite.
 

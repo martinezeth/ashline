@@ -108,7 +108,6 @@ main{flex:1;min-height:0;display:flex}
 .d-head{height:44px;flex:none;display:flex;align-items:center;gap:12px;padding:0 16px;border-bottom:1px solid var(--line)}
 .d-head h1{font:600 15px var(--mono);letter-spacing:-.02em}
 .diff{flex:1 0 auto;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);border-bottom:1px solid var(--line);transition:opacity .12s}
-.diff.busy .code,.guard.busy pre{opacity:.3}
 .side-a,.side-b{min-width:0;display:flex;flex-direction:column}.side-a{border-right:1px solid var(--line)}
 .c-head{height:34px;display:flex;align-items:center;gap:8px;padding:0 16px;border-bottom:1px solid var(--line);background:var(--panel);font-size:12px;color:var(--text-2);white-space:nowrap;overflow:hidden}
 .c-head b{color:var(--text);font-weight:500}
@@ -122,14 +121,6 @@ main{flex:1;min-height:0;display:flex}
 .ln.hunk{color:var(--gutter);background:rgba(255,255,255,.025)}
 .s{color:var(--str)}.f{color:var(--fn)}.k{color:var(--kw);font-weight:500}.c{color:var(--text-3)}.n{color:var(--num)}.p{color:var(--text-2)}
 .red{background:rgba(255,255,255,.1);color:#fff;border-radius:3px;box-shadow:0 0 0 1px rgba(255,255,255,.1)}
-.guard{flex:0 1 auto;min-height:176px;display:grid;grid-template-columns:276px minmax(0,1fr);background:var(--panel)}
-.g-l{padding:14px 16px;border-right:1px solid var(--line);overflow:auto}
-.g-l .big{display:flex;align-items:center;gap:8px;font-size:17px;font-weight:600;letter-spacing:-.015em;margin:8px 0 6px}
-.g-l p{font-size:12px;color:var(--text-2)}
-.g-l p+p{margin-top:8px}
-.g-r{display:flex;flex-direction:column;min-width:0;min-height:0}
-.g-r pre{flex:1;min-height:0;overflow:auto;padding:10px 16px;font:12px/17px var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--text-2);transition:opacity .12s}
-.note{margin-left:auto;color:var(--text-3)}
 
 /* view 2 */
 #v2{padding:22px 24px 20px;display:flex;flex-direction:column;gap:18px;overflow:auto}
@@ -154,7 +145,7 @@ table{border-collapse:collapse;width:100%}
 .b-h{height:36px;flex:none;display:flex;align-items:center;gap:10px;padding:0 16px;border-bottom:1px solid var(--line-strong);background:var(--raised)}
 .b-h .t3{font-size:12px}
 .log{flex:1;display:flex;flex-direction:column;font:12px/18px var(--mono);overflow:auto}
-.log div{flex:1 0 34px;display:grid;grid-template-columns:82px 76px 76px 128px 68px 1fr;align-items:center;padding:0 16px;white-space:nowrap;color:var(--text-2);border-bottom:1px solid var(--line)}
+.log div{flex:1 0 34px;display:grid;grid-template-columns:104px 76px 76px 128px 68px 1fr;align-items:center;padding:0 16px;white-space:nowrap;color:var(--text-2);border-bottom:1px solid var(--line)}
 .log div.bad{background:rgba(244,113,127,.13)}
 .q{width:20px;height:20px;border:1px solid var(--line-strong);border-radius:50%;text-align:center;font:600 12px/18px var(--sans);color:var(--text-2)}
 .q:hover{background:var(--active);color:var(--text)}
@@ -222,7 +213,7 @@ footer .keys span{display:flex;align-items:center;gap:5px}
 .m-b{display:grid;grid-template-columns:412px minmax(0,1fr);height:440px;border-bottom:1px solid var(--line)}
 .m-l{padding:16px 20px;border-right:1px solid var(--line);display:flex;flex-direction:column;gap:6px;min-width:0}
 .m-l h3{font-size:12px;font-weight:500;color:var(--text-2)}
-.dest{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:8px;background:var(--bg);overflow:hidden}
+.dest{flex-shrink:0;display:flex;flex-direction:column;border:1px solid var(--line);border-radius:8px;background:var(--bg);overflow:hidden}
 .opt{display:grid;grid-template-columns:16px minmax(0,1fr);gap:2px 10px;padding:10px 12px;cursor:pointer}
 .opt+.opt,.threads+.opt{border-top:1px solid var(--line)}
 .opt:hover{background:var(--hover)}
@@ -253,18 +244,14 @@ footer .keys span{display:flex;align-items:center;gap:5px}
 #btnVault{width:220px}
 .menu li small{color:var(--text-3);font-size:12px}
 .menu li svg{margin-left:auto}
-.menu li[data-group]{position:relative;margin-top:33px}
-.menu li[data-group]::before{content:attr(data-group);position:absolute;left:-4px;right:-4px;top:-29px;padding:7px 12px 0;border-top:1px solid var(--line);font-size:12px;line-height:16px;color:var(--text-3);pointer-events:none}
 .field{height:32px;padding:0 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--text);font:12px var(--mono);min-width:0}
 .field::placeholder{color:var(--text-3)}
 .field:hover{border-color:var(--line-strong)}
-#modelId{width:140px}#baseUrl{width:170px}
 select.field{font:13px var(--sans);width:100%}
-.btn.main{background:#ededef;color:#111114;border-color:#ededef}
+/* The fill stops at the border, so it looks as tall as the dark buttons beside it. */
+.btn.main{background:#ededef padding-box;color:#111114}
 .btn.main svg{color:#111114}
-.btn.main:hover:not(:disabled){background:#fff}
-.banner.info{background:#131317;border-color:var(--line-strong)}
-.banner.info strong{color:var(--text)}.banner.info p{color:var(--text-2)}
+.btn.main:hover:not(:disabled){background:#fff padding-box}
 .banner.wait{background:#1a150c;border-color:var(--wait-line)}
 .banner.wait strong{color:#f0c06a}.banner.wait p{color:#dccdb0}
 .banner p{overflow-wrap:anywhere}
@@ -279,10 +266,10 @@ select.field{font:13px var(--sans);width:100%}
 .item .full{overflow:hidden;text-overflow:ellipsis}
 .detail{overflow:auto}
 .diff{min-height:220px}
+.diff.one{grid-template-columns:minmax(0,1fr)}
 .d-head{overflow:hidden;white-space:nowrap}
 .d-head>.t2{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .d-act{flex:none}
-.guard{flex:0 0 260px}
 .log div{flex:0 0 34px}
 .none{padding:14px 16px;color:var(--text-3)}
 #checks td{white-space:normal}
@@ -293,6 +280,14 @@ select.field{font:13px var(--sans);width:100%}
 .ck{white-space:normal;padding:10px 16px;flex:0 0 auto}
 .b500{font-weight:500}
 #w1{width:21%}#w2{width:16%}#w3{width:15%}#w4{width:24%}
+
+/* What is true for the chosen key now, and the next step. */
+.now{flex:none;display:flex;gap:12px;padding:18px 16px;border-bottom:1px solid var(--line);background:#131317}
+.now>svg{margin-top:4px}
+.now h2{font-size:19px;line-height:1.35;letter-spacing:-.01em}
+.now p{margin-top:4px;max-width:760px;font-size:14px;line-height:1.5;color:var(--text-2);overflow-wrap:anywhere}
+.now p b{color:var(--text);font-weight:500}
+.now .btn{width:max-content;max-width:100%;margin-top:12px;text-decoration:none}
 
 /* T3 Code dialog */
 .m-b{height:min(560px,calc(100vh - 220px))}
@@ -313,16 +308,11 @@ select.field{font:13px var(--sans);width:100%}
 .ck-box{flex:0 0 auto}
 .ck:last-child{border-bottom:0}
 
-/* Rewriter model dropdown */
-.rw{height:32px;display:flex;align-items:center;gap:8px;padding:0 6px 0 10px;border:1px solid var(--line);border-radius:6px;background:var(--raised);cursor:pointer;transition:background .12s,border-color .12s}
-.rw:hover{background:var(--active);border-color:var(--line-strong)}
-.rw .t3{white-space:nowrap}
-.rw select{height:30px;width:240px;max-width:240px;padding:0 22px 0 2px;border:0;background:transparent;color:var(--text);font:500 13px var(--sans);cursor:pointer;outline:0;text-overflow:ellipsis}
-.rw:focus-within{border-color:var(--line-strong);box-shadow:0 0 0 2px rgba(255,255,255,.08)}
-.rw select option,.rw select optgroup,#customProvider option{background:#141418;color:var(--text)}
-.rw select optgroup{color:var(--text-3);font-weight:500}
-#customProvider{width:140px;font:13px var(--sans)}
-.bar:has(#customProvider:not([hidden])) .rw select{width:170px}
+/* Vault menu */
+.sel .val{overflow:hidden;text-overflow:ellipsis;text-align:left}
+.sel>button:disabled{opacity:.55}
+.sel>button:disabled:hover{background:var(--raised);border-color:var(--line)}
+.menu{max-height:calc(100vh - 130px);overflow:hidden auto}
 
 /* Smaller windows. The page scrolls as a whole once the panels no longer fit side by side. */
 .btn,.brand,.gate{flex:none}
@@ -348,9 +338,6 @@ select.field{font:13px var(--sans);width:100%}
   .side-h,.item{order:0}.detail{order:1}.steps,.hist{order:2}
   .detail{margin-top:12px;border-top:1px solid var(--line)}
   .steps{margin-top:0;border-top:0}
-  .guard{grid-template-columns:minmax(0,1fr);border-bottom:1px solid var(--line)}
-  .g-l{border-right:0;border-bottom:1px solid var(--line)}
-  .g-r pre{max-height:320px}
   #v2{padding:16px;overflow:visible}
   #v3{grid-template-columns:minmax(0,1fr)}
   .rc{border-right:0;border-bottom:1px solid var(--line)}
@@ -366,12 +353,10 @@ select.field{font:13px var(--sans);width:100%}
   #checks .top,#checks .sub,.res{white-space:normal;flex-wrap:wrap;height:auto}
 }
 @media (max-width:760px){
-  .bar .sel,.bar .rw{flex:1 1 100%;min-width:0}
-  #btnVault{width:100%}
-  .bar .rw select{width:auto;max-width:none;flex:1;min-width:0}
+  .bar .sel{flex:1 1 100%;min-width:0}
+  .bar .sel>button[id]{width:100%!important}
   .bar .grow{display:none}
   .bar .btn{flex:1 1 40%;justify-content:center}
-  .bar .field{flex:1 1 40%}
   .banner{flex-wrap:wrap}
   .banner strong{white-space:normal}
   .d-head{height:auto;flex-wrap:wrap;padding:10px 16px;white-space:normal}

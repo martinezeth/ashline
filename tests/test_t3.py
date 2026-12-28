@@ -294,7 +294,7 @@ class TestPrompt:
         )
         for expected in (
             "SEC-001", "app/a.py:3", "github", "GITHUB_TOKEN", "still live (HTTP 200)",
-            "Do not read .env files", "Do not search git history", "ashline verify", "revoke",
+            "Do not read .env files or search git history", "ashline verify", "revoke",
         ):
             assert expected in prompt
         assert SECRET not in prompt and str(tmp_path) not in prompt

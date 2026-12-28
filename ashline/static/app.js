@@ -21,24 +21,17 @@ async function api(path, body) {
 /* ---------- state ---------- */
 let D = null;            // GET /api/state
 let R = null;            // GET /api/receipt
-let dryRequest = null;   // the model request, before it is sent
-const S = { view: 1, sel: 0, vault: null, provider: "", model: "", custom: false, busy: null, error: null, copied: null };
-// Always the starting choice: an API key in the environment never selects an LLM.
-const DETERMINISTIC = "Deterministic (No LLM)";
-const CUSTOM = "custom";
+const S = { view: 1, sel: 0, vault: null, busy: null, error: null, copied: null };
 const VAULT_KEPT = "Ashline does not rewrite .env because it is the local vault. Replace the value there after you rotate the key.";
-const provider = () => D.providers.find(p => p.id === S.provider) || { id: "", needs_base_url: false };
 const vaultName = id => D.vaults.find(v => v.id === id).label;
 const isPending = () => !!D.preview && !D.preview.applied;
 // .env is left alone only while it is the vault.
 const keptInEnv = f => f.in_vault_file && S.vault === "local";
+// Once every key is out of the code, the vault is the one that holds them.
+const vaultSettled = () => !D.findings.some(f => f.in_working_tree);
 const fixable = () => D.findings.some(f => f.in_working_tree && !keptInEnv(f));
-const clock = iso => iso ? iso.slice(11, 19) + " UTC" : "";
+const clock = (iso, second) => iso ? new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second }) : "";
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
-const modelChoice = () => S.provider ? { provider: S.provider, model: S.model || null, base_url: S.custom ? $("#baseUrl").value.trim() || null : null } : {};
-// A custom choice is complete once it names a model (and a base URL for a local server).
-const choiceReady = () => !!S.provider && !!S.model && !(S.custom && provider().needs_base_url && !$("#baseUrl").value.trim());
-
 /* ---------- icons ---------- */
 const svg = (body, s = 14, cls = "") => `<svg class="${cls}" width="${s}" height="${s}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
 const I = {
@@ -110,17 +103,21 @@ function statusOf(f) {
   }
   if (f.old_key_status === "unknown") return ["wait", `Not Proven Revoked (${answer(f.old_http_code)})`];
   if (D.checked_at) return ["wait", "Could Not Be Checked"];
-  if (f.encoded_in_file) return ["wait", "Still in the File, Encoded"];
-  if (f.replaced) return ["wait", "Replaced, Old Key Not Checked"];
+  if (f.encoded_in_file) return ["wait", "Fix by Hand"];
+  if (f.replaced) return ["wait", "Replaced, Not Checked Yet"];
   return f.in_working_tree ? ["wait", "Still in the Code"] : ["wait", "Only in Git History"];
 }
 
 /* ---------- handoff buttons ---------- */
 /* Copying the prompt always works. T3 Code is offered only where t3 is installed. */
-const promptBtn = (id, f) => `<button class="btn sm" id="${esc(id)}" data-prompt="${esc(f.handle)}" title="Copy a redacted cleanup prompt for any coding agent">${S.copied === id ? I.check + "Copied" : I.copy + "Copy Prompt"}</button>`;
+const promptBtn = (id, f) => `<button class="btn sm" id="${esc(id)}" data-prompt="${esc(f.handle)}" title="Copy a redacted cleanup prompt for any coding agent">${S.copied === id ? I.check + "Copied" : I.copy + "Copy Prompt for Agent"}</button>`;
 const t3Btn = (id, f) => `<button class="btn sm" id="${esc(id)}" data-t3="${esc(f.handle)}">${I.send}Send to T3 Code</button>`;
 
 /* ---------- view 1 ---------- */
+function progress() {
+  const left = D.summary.in_working_tree, hand = D.findings.filter(f => f.encoded_in_file).length, fixed = D.findings.filter(f => f.replaced && !f.encoded_in_file && !f.in_working_tree).length;
+  return left || hand ? [fixed && `${fixed} fixed`, left && `${left} still in the code`, hand && `${hand} to fix by hand`].filter(Boolean).join(", ") : "none left in the code";
+}
 function renderSide() {
   const f = D.findings[S.sel];
   const list = D.findings.map((x, n) => {
@@ -136,51 +133,95 @@ function renderSide() {
   const steps = [
     step(done ? "pass" : "todo", f.encoded_in_file ? "Replace the Encoded Copy by Hand" : f.replaced ? "Replaced in Code" : done ? "Not in the Current Code" : keptInEnv(f) ? (D.vault_file_tracked ? "Committed .env File" : "Kept in .env (Local Vault)") : "Replace in Code",
       `<p>${esc(f.file_path)}, line ${f.line}${keptInEnv(f) && !done ? (D.vault_file_tracked ? ". Untrack it: git rm --cached .env" : ". " + VAULT_KEPT) : ""}</p>`),
-    step(stored ? "pass" : "todo", stored ? "Old Value Stored in Vault" : f.env_var ? "Old Value Goes to the Vault" : "Old Value Is Not in the Vault", `<p>${f.env_var ? `${esc(vaultName(stored ? D.vault : S.vault))}, as ${esc(f.env_var)}` : "It is no longer in the code, so nothing needs it"}</p>`),
+    step(stored ? "pass" : "todo", stored ? "Old Value Stored in Vault" : f.env_var ? "Old Value Goes to the Vault" : "Old Value Is Not in the Vault", `<p>${f.env_var ? `${esc(vaultName(stored ? D.vault : S.vault))}, as ${esc(f.env_var)}` : f.encoded_in_file ? "Ashline only stores keys that it replaces" : "It is no longer in the code, so nothing needs it"}</p>`),
     step(old === "revoked" ? "pass" : old === "live" ? "fail" : old ? "wait" : "todo",
       old === "revoked" ? "Old Key Revoked" : old === "live" ? '<span class="fail">Old Key Still Live</span>' : old ? "Not Proven Revoked" : "Revoke the Old Key",
-      `<p>${old ? `Provider answered ${answer(f.old_http_code)}` : f.can_check ? "Then click Check Old Keys" : "Ashline has no check for this provider"}</p>${consoleLink(f)}`),
+      `<p>${old ? `Provider answered ${answer(f.old_http_code)}` : f.can_check ? "Then click Check Keys" : "Ashline has no check for this provider"}</p>${consoleLink(f)}`),
     step(fresh === "live" ? "pass" : fresh === "revoked" ? "fail" : "todo",
       fresh === "live" ? "New Key Works" : fresh === "revoked" ? "New Key Rejected" : "Put the New Key in the Vault",
       `<p>${fresh && fresh !== "unknown" ? `Provider answered ${answer(f.new_http_code)}` : f.env_var ? `Replace the old value of ${esc(f.env_var)}` : "Ashline does not know its entry, so it cannot check the new key"}</p>`)
   ].join("");
   $("#side").innerHTML = `
-    <div class="side-h"><h2>${plural(D.summary.total, "Leaked Key")} Found</h2><p>${D.summary.in_working_tree ? `${D.summary.in_working_tree} still in the code` : "None left in the current code"}</p></div>
+    <div class="side-h"><h2>${plural(D.summary.total, "Leaked Key")} Found</h2><p>Scanned at ${clock(D.scanned_at)} · ${progress()}</p></div>
     ${list}
     <ol class="steps"><h2>Progress for ${esc(f.handle)}</h2>${steps}</ol>
-    <div class="hist"><b>Git History Still Has These Keys</b>Rewriting code does not remove a secret from past commits. Revoking the key is what kills it. To clean the history as well, use ${ext("https://github.com/newren/git-filter-repo", "git-filter-repo")} or ${ext("https://rtyley.github.io/bfg-repo-cleaner/", "BFG Repo-Cleaner")}.</div>`;
+    <div class="hist"><b>Git History Still Has ${D.findings.length === 1 ? "This Key" : "These Keys"}</b>Rewriting code does not remove a secret from past commits. Revoking the key is what kills it. To clean the history as well, use ${ext("https://github.com/newren/git-filter-repo", "git-filter-repo")} or ${ext("https://rtyley.github.io/bfg-repo-cleaner/", "BFG Repo-Cleaner")}.</div>`;
 }
-function guardHTML() {
-  const p = D.preview, sent = p && p.request, req = sent || (S.provider ? dryRequest : null);
-  const [icon, big, text] =
-    req && req.blocked ? ["fail", "Request Blocked", "A found key was in the request, so it was not sent."]
-    : sent ? ["pass", "0 Raw Secrets Sent", "The model received a handle for each found key, never the key."]
-    : req ? ["pass", "0 Raw Secrets", "This is the request the model would get. It has not been sent."]
-    : ["pass", "No Model Request", "The built-in rewrite uses no LLM. For messy code you can pick one under Rewriter."];
-  const body = req && req.body
-    ? mark(paintJSON(JSON.stringify(req.body, null, 2)).replace(/\\n/g, "\n    ").replace(/\\(&quot;)/g, "$1"))
-    : req && req.blocked ? "Withheld because it contains a found key." : "Nothing was sent.";
-  return `<div class="guard">
-    <div class="g-l"><h2>Leak Guard</h2><div class="big">${I[icon](18)}${big}</div><p>${text}</p>
-      <p>Every model request is scanned before it leaves, and blocked if it holds a found key. Secrets that gitleaks did not find are not covered.</p>
-      ${p && p.model_error ? `<p class="wait">${esc(p.model_error)}. The built-in rewrite was used instead.</p>` : ""}</div>
-    <div class="g-r"><div class="c-head"><b>${sent ? req && req.blocked ? "Request Blocked" : "Request Sent" : "Request Preview"}</b>${req ? `<span class="mono t3">${esc(req.model)} · ${esc(req.host)}${esc(req.path)}</span><span class="note">Line breaks shown for reading</span>` : ""}</div><pre tabindex="0" aria-label="Model request">${body}</pre></div></div>`;
+/* What is true for the chosen key now, and what to do next: icon, title, text. */
+const B = html => `<b>${html}</b>`;
+function situation(f) {
+  const p = D.preview, file = p && p.files.find(x => x.handles.includes(f.handle)), where = `<span class="mono">${esc(f.file_path)}</span>`;
+  const vault = v => v === "local" ? ".env" : esc(vaultName(v)), on = f.console_url ? ` on ${esc(providerName(f.provider))}` : " with its provider";
+  const found = `Ashline already scanned your commits and found this key in ${where}, line ${f.line}.`;
+  if (f.in_working_tree) {
+    if (keptInEnv(f)) return D.vault_file_tracked
+      ? ["wait", "This .env File Is Committed", "It is also the local vault, so Ashline does not rewrite it. Untrack it with git rm --cached .env."]
+      : ["wait", "Kept in .env (Local Vault)", VAULT_KEPT];
+    if (S.busy === "sweep") return ["wait", "This Key Is in Your Code", `${found} Preparing the fix…`];
+    if (file && p.applied) return ["fail", "This Key Is Still in Your Code", `Ashline could not take it out of ${where}. Check that the file can be written, then click Preview Fix.`];
+    if (file) return ["wait", file.withheld ? "This Key Is in Your Code. The Fix Is Ready." : "This Key Is in Your Code. Here Is the Fix.",
+      `${found} Apply Fix moves it into ${vault(p.vault)}${p.files.length > 1 ? ` and changes ${p.files.length} files in one go` : ""}. ${B("Nothing has been changed yet.")}`];
+    if (S.vault !== "local") return ["wait", "This Key Is in Your Code", `${found} Preview Fix first looks in ${vault(S.vault)}, which may ask you to sign in. ${B("Nothing has been changed yet.")}`];
+    return ["wait", "This Key Is in Your Code", `${found} Click Preview Fix to see the change. ${B("Nothing has been changed yet.")}`];
+  }
+  if (f.encoded_in_file) {
+    const fixed = D.findings.filter(x => x.replaced && !x.encoded_in_file).length;
+    return ["wait", fixed ? `Ashline Fixed ${plural(fixed, "Key")}. This One You Need to Fix by Hand.` : "You Need to Fix This Key by Hand",
+      `${where} holds this key in an encoded form, such as base64, which Ashline does not rewrite. Open the file, replace the value with an environment variable, then click Rescan.`];
+  }
+  if (f.old_key_status === "revoked") return ["pass", "The Old Key Is Revoked", f.new_key_status === "live" ? "The new key works, so this one is done."
+    : f.new_key_status === "revoked" ? `The new key in ${vault(D.vault)} was rejected. Replace ${esc(f.env_var)} there, then click Check Keys.`
+    : f.env_var ? `If your program still needs a key, put a new one in ${vault(D.vault)} as ${esc(f.env_var)}.` : "Nothing in the current code uses it."];
+  const next = f.can_check ? `Revoke it${on}, then come back and click Check Keys.` : `Ashline has no check for this provider. Revoke it${on}.`;
+  if (f.old_key_status === "live") return ["fail", "The Old Key Still Works", `Changing the code does not revoke a key. ${next}`];
+  if (f.old_key_status === "unknown") return ["wait", "The Old Key Is Not Proven Revoked", `${unknownWhy(f)}. ${next}`];
+  if (f.env_var) return ["wait", "The Key Is Out of Your Code. It May Still Work.", `The old value was stored in ${vault(D.vault)} as ${esc(f.env_var)}. ${next}`];
+  return ["wait", "This Key Is Only in Your Git History", `It is not in the current files, but anyone with a copy of the repository can still find it. ${next}`];
+}
+const revokeBtn = f => f.console_url && !f.in_working_tree && !f.encoded_in_file && f.old_key_status !== "revoked"
+  ? `<a class="btn" id="revoke" href="${esc(f.console_url)}" target="_blank" rel="noopener noreferrer">${I.send}Revoke It on ${esc(providerName(f.provider))}</a>` : "";
+/* With no before and after to show, the lines that read the variable now. Asked for again whenever the state changes. */
+let C = null;
+function loadCode(f) {
+  if (C && C.state === D && C.handle === f.handle) return;
+  const mine = C = { state: D, handle: f.handle };
+  api("/api/code?" + new URLSearchParams({ handle: f.handle })).catch(() => ({ rows: [], problem: "failed" })).then(r => {
+    if (C !== mine) return;
+    Object.assign(mine, r, { ready: true });
+    if (S.view === 1) render();
+  });
+}
+function currentCode(f) {
+  const pane = (title, text) => `<div class="empty pane"><h2>${title}</h2><p>${text}</p></div>`, where = `<span class="mono">${esc(f.file_path)}</span>`;
+  if (!f.env_var) return pane("No Code to Show", "This key is not in the current files, and Ashline did not store it, so there is no line to point to.");
+  // Here the new key takes the place of the old one, so there is no lookup to show.
+  if (f.in_vault_file) return "";
+  loadCode(f);
+  if (!C.ready) return "";
+  if (C.rows.length) return `<div class="diff one"><div class="side-b"><div class="c-head"><b>Current Code</b>The marked line reads the key from the environment.</div><div class="code" tabindex="0" aria-label="Current code">${diffHTML(C.rows)[1]}</div></div></div>`;
+  return {
+    gone: pane("The File Is Gone", `${where} is no longer in the repository folder.`),
+    withheld: pane("Code Withheld", `Leak Guard found a key in another encoding in ${where}, so the code is not shown. Open the file yourself to review it.`),
+    not_found: pane("Line Not Found", `No line in ${where} reads ${esc(f.env_var)} now. The code may have been moved or changed.`),
+  }[C.problem] || pane("Code Not Shown", `Ashline could not read ${where}. It may be a link, a binary file or larger than 5 MB.`);
 }
 function renderDetail() {
   const f = D.findings[S.sel], p = D.preview;
   const file = p && p.files.find(x => x.handles.includes(f.handle));
-  let main;
+  let main = "";
   if (file && file.withheld) main = `<div class="empty pane"><h2>Diff Withheld</h2><p>Leak Guard found a key in another encoding in this file, so the diff is not shown. Open the file yourself to review it.</p></div>`;
   else if (file) {
     const [L, R] = diffHTML(file.rows);
     main = `<div class="diff"><div class="side-a"><div class="c-head"><b>Before</b>The key was written in the file. Hidden here too.</div><div class="code" tabindex="0" aria-label="Code before">${L}</div></div>
-      <div class="side-b"><div class="c-head"><b>After</b>${p.applied ? "Written to disk" : "Preview only, not written yet"}</div><div class="code" tabindex="0" aria-label="Code after">${R}</div></div></div>`;
-  } else main = `<div class="empty pane"><h2>${keptInEnv(f) && f.in_working_tree ? (D.vault_file_tracked ? "This .env File Is Committed" : "Kept in .env (Local Vault)") : f.in_working_tree ? "No Preview Yet" : f.encoded_in_file ? "Replace This One by Hand" : "Nothing to Rewrite"}</h2>
-    <p>${keptInEnv(f) && f.in_working_tree ? (D.vault_file_tracked ? "It is also the local vault, so Ashline does not rewrite it. Untrack it with git rm --cached .env." : VAULT_KEPT) : f.in_working_tree ? "Click Preview Fix to see the change. Nothing is written until you click Apply Fix." : f.encoded_in_file ? "The file holds this key in base64, URL or hex form, which Ashline does not rewrite. Edit the file yourself, then revoke the key." : "This key is not in the current files, but it is still in git history. Revoke it, then click Check Old Keys."}</p></div>`;
+      <div class="side-b"><div class="c-head"><b>After</b>${p.applied ? "Written to disk" : "Not written yet"}</div><div class="code" tabindex="0" aria-label="Code after">${R}</div></div></div>`;
+  } else if (!f.in_working_tree && !f.encoded_in_file) main = currentCode(f);
+  else if (p && p.files.length) main = `<div class="empty pane"><h2>No Before and After for This Key</h2><p>Pick another key on the left to see its change.</p></div>`;
   const warnings = (p && p.warnings || []).filter(w => w.startsWith(f.handle + " "));
+  const [icon, title, text] = situation(f);
   $("#detail").innerHTML = `
     <div class="d-head"><h1>${esc(nameOf(f))}</h1><span class="t2">Leaked ${esc(keyName(f.provider))} in <span class="mono">${esc(f.file_path)}:${f.line}</span></span><div class="d-act">${promptBtn("promptOpen", f)}${D.t3_installed ? t3Btn("t3Open", f) : ""}</div></div>
-    ${warnings.map(w => `<div class="banner wait"><strong>Check by Hand</strong><p>${esc(w)}</p></div>`).join("")}${main}${guardHTML()}`;
+    <div class="now">${I[icon](18)}<div><h2>${title}</h2><p>${text}</p>${revokeBtn(f)}</div></div>
+    ${warnings.map(w => `<div class="banner wait"><strong>Check by Hand</strong><p>${esc(w)}</p></div>`).join("")}${main}`;
 }
 
 /* ---------- view 2 ---------- */
@@ -208,8 +249,15 @@ function unknownWhy(f) {
 }
 function renderChecks() {
   const checked = !!D.checked_at, live = D.summary.live, unproven = D.findings.filter(f => f.old_key_status !== "revoked" && f.old_key_status !== "live").length;
-  const title = S.busy === "check" ? "Asking Each Provider About Its Keys" : !checked ? "Old Keys Have Not Been Checked Yet"
+  const title = S.busy === "check" ? "Asking Each Provider About Its Keys" : !checked ? "Keys Have Not Been Checked Yet"
     : live ? `${plural(live, "Old Key")} Still ${live === 1 ? "Works" : "Work"}` : unproven ? `${plural(unproven, "Old Key")} Not Proven Revoked` : "All Old Keys Are Revoked";
+  const alive = D.findings.filter(f => f.old_key_status === "live"), names = [...new Set((live ? alive : D.findings).map(f => providerName(f.provider)))];
+  const one = names.length === 1 && (alive[0] || D.findings[0]).console_url ? names[0] : "";
+  const next = !checked ? "Check Keys asks each provider if its key still works. The requests are read-only, and each key goes only to its own provider."
+    : live ? `Revoke ${live === 1 ? "it" : "them"}${one ? ` on ${esc(one)}` : " with the provider"}, then click Check Keys again.`
+    : unproven ? "The Result column says why. Revoke each key, then click Check Keys again."
+    : D.summary.in_working_tree ? "They no longer work, but they are still in your code. Go to Findings to take them out."
+    : `${one ? esc(one) : "The providers"} no longer ${one ? "accepts" : "accept"} ${D.findings.length === 1 ? "the old key" : "the old keys"}. Commit your fix and .ashline/receipt.json for the PR Gate.`;
   const rows = D.findings.map(f => {
     const [k, t] = checked ? statusOf(f) : ["todo", "Not Checked"], bad = f.old_key_status === "live";
     const why = !f.can_check ? "No built-in check for this provider" : checked && !f.old_key_status ? "Needs both halves of the AWS key"
@@ -222,16 +270,16 @@ function renderChecks() {
   const log = D.check_log.map(e => {
     const f = D.findings.find(x => x.handle === e.handle), status = f && f[e.key + "_key_status"];
     const k = !e.http_code || status === "unknown" ? "wait" : (status === "live") === (e.key === "new") ? "pass" : "fail";
-    return `<div class="${k === "fail" ? "bad" : ""}"><span class="t3">${esc(e.at.slice(11, 19))}</span><span>${esc(e.handle)}</span><span>${e.key === "new" ? "New" : "Old"} Key</span><span class="${k}">${esc(e.http_code || "No Answer")} ${esc(cap(status))}</span><span class="t3">${e.ms === null ? "" : e.ms + " ms"}</span><span>${esc(e.method)} ${esc(e.url)}</span></div>`;
+    return `<div class="${k === "fail" ? "bad" : ""}"><span class="t3">${esc(clock(e.at, "2-digit"))}</span><span>${esc(e.handle)}</span><span>${e.key === "new" ? "New" : "Old"} Key</span><span class="${k}">${esc(e.http_code || "No Answer")} ${esc(cap(status))}</span><span class="t3">${e.ms === null ? "" : e.ms + " ms"}</span><span>${esc(e.method)} ${esc(e.url)}</span></div>`;
   }).join("");
   $("#v2").innerHTML = `
-    <div class="v-head"><div><h1>${title}</h1><p>Read-only requests from this computer. Each key goes to the provider Ashline matched it to, and to nobody else. No AI is involved.</p></div>
+    <div class="v-head"><div><h1>${title}</h1><p>${next}</p></div>
       <span class="t3 nowrap">${checked ? `Last checked ${clock(D.checked_at)}` : ""}</span></div>
     ${D.receipt_written === false ? `<div class="notice">${I.wait()}<p><b>Receipt not updated.</b> ${plural(D.summary.in_working_tree, "key")} still in the code. Fix the code, then check again to sign a new receipt.</p></div>` : ""}
     <div class="cols">
       <div class="box t-box"><div class="b-h"><h2>Results</h2><button class="q" id="keyBtn" popovertarget="key" aria-label="What the Results Mean">?</button></div><table id="checks"><colgroup><col id="w1"><col id="w2"><col id="w3"><col id="w4"><col></colgroup>
         <thead><tr><th scope="col">Leaked Key</th><th scope="col">Old Key</th><th scope="col">New Key</th><th scope="col">Result</th><th scope="col">Where to Revoke It</th></tr></thead><tbody>${rows}</tbody></table></div>
-      <div class="box"><div class="b-h"><h2>Requests Made</h2><span class="t3">Every call from the latest check</span></div><div class="log" tabindex="0" aria-label="Requests Made">${log || '<p class="none">No requests yet.</p>'}</div></div>
+      <div class="box"><div class="b-h"><h2>Requests Made</h2><span class="t3">Read-only, sent from this computer. Each key goes only to its own provider</span></div><div class="log" tabindex="0" aria-label="Requests Made">${log || '<p class="none">No requests yet.</p>'}</div></div>
     </div>`;
 }
 
@@ -260,7 +308,7 @@ const copyBtn = (id, label) => `<button class="btn sm" id="${id}" data-copy="${i
 const receiptText = () => JSON.stringify(R.receipt, null, 2) + "\n";
 function renderReceipt() {
   if (!R || !R.exists) {
-    $("#v3").innerHTML = `<div class="empty"><h2>No Receipt Yet</h2><p>Click Apply Fix, or click Check Old Keys once no key is left in the code. Ashline then writes and signs .ashline/receipt.json.</p></div>`;
+    $("#v3").innerHTML = `<div class="empty"><h2>No Receipt Yet</h2><p>Click Apply Fix, or click Check Keys once no key is left in the code. Ashline then writes and signs .ashline/receipt.json.</p></div>`;
     return;
   }
   const k = R.gate === "pass" ? "pass" : "fail", valid = R.signature === "valid";
@@ -279,9 +327,9 @@ function renderReceipt() {
 
 /* ---------- shell ---------- */
 function renderShell() {
-  $("#repo").innerHTML = `<b>${esc(D.repo)}</b><i>·</i>commit ${esc(D.commit)}<i>·</i>${esc(location.host)}`;
+  $("#repo").innerHTML = `<b>${esc(D.repo)}</b><i>·</i>commit ${esc(D.commit)}`;
   document.title = `Ashline · ${D.repo}`;
-  $("#foot").textContent = `Runs only on this computer (127.0.0.1). Ashline ${D.version}. Commits scanned ${clock(D.scanned_at)}.`;
+  $("#foot").textContent = `Ashline ${D.version}`;
   document.querySelectorAll(".tab").forEach(t => {
     const on = +t.dataset.view === S.view;
     t.setAttribute("aria-selected", on); t.tabIndex = on ? 0 : -1;
@@ -290,12 +338,12 @@ function renderShell() {
   const [k, word] = { pass: ["pass", "PASS"], blocked: ["fail", "BLOCKED"] }[D.gate] || ["wait", "No Receipt"];
   $("#gate").className = "gate k-" + k;
   $("#gate").innerHTML = `${I[k]()}<span>PR Gate</span>${word}`;
-  $("#btnVault .val").textContent = vaultName(S.vault);
+  if (vaultSettled()) S.vault = D.vault;
+  Object.values(menus).forEach(m => m.label());
   // A choice made while an action runs would not be the one that action uses.
-  ["#btnVault", "#rewriter", "#customProvider", "#modelId", "#baseUrl"].forEach(q => { $(q).disabled = !!S.busy; });
-  $("#customProvider").hidden = !S.custom;
-  $("#modelId").hidden = !S.custom;
-  $("#baseUrl").hidden = !(S.custom && provider().needs_base_url);
+  $("#btnVault").disabled = !!S.busy || vaultSettled();
+  $("#keyV").hidden = vaultSettled();
+  $("#btnVault").title = vaultSettled() ? "Every key is out of the code, so there is nothing left to store." : "Where the old values are stored";
   const face = (id, name, idle, busyText, icon, off) => {
     const b = $(id);
     b.disabled = !!S.busy || off; b.classList.toggle("busy", S.busy === name);
@@ -303,22 +351,25 @@ function renderShell() {
   };
   const pending = isPending(), applying = S.busy === "apply";
   face("#rescan", "scan", "Rescan", "Scanning…", "", false);
-  // One button for both steps. The first only shows the change, the second writes it.
-  if (pending || applying) face("#fix", "apply", "Apply Fix", "Applying…", I.check, false);
-  else face("#fix", "sweep", "Preview Fix", "Planning…", I.scan, !fixable());
+  // Apply Fix writes what the Findings tab shows. Preview Fix is only for a fix that is not shown yet.
+  const files = pending || applying ? D.preview.files.length : 0;
+  if (pending && S.view !== 1) face("#fix", "apply", "Review Fix", "", I.scan, false);
+  else if (files) face("#fix", "apply", files === 1 ? "Apply Fix" : `Apply Fix (${files} Files)`, "Applying…", I.check, false);
+  else face("#fix", "sweep", "Preview Fix", "Preparing Fix…", I.scan, false);
+  $("#fix").hidden = !(files || fixable());
+  $("#keyS").hidden = !!files || !fixable();
   $("#fix").title = pending ? "Rewrite the files, store the old values in the vault and sign a receipt." : "Show the change. Nothing is written until you apply it.";
-  $("#cancel").hidden = !pending; $("#cancel").disabled = !!S.busy;
-  face("#runCheck", "check", "Check Old Keys", "Checking…", I.play, !D.findings.length);
+  $("#cancel").hidden = !pending || D.preview.auto; $("#cancel").disabled = !!S.busy;
+  face("#runCheck", "check", "Check Keys", "Checking…", I.play, !D.findings.length);
   // The next step stands out.
   $("#fix").classList.toggle("main", fixable());
-  $("#runCheck").classList.toggle("main", !fixable());
+  const allRevoked = D.findings.every(f => f.old_key_status === "revoked");
+  $("#runCheck").classList.toggle("main", !fixable() && !allRevoked);
   $("#error").hidden = !S.error;
   if (S.error) $("#error").innerHTML = `${I.fail(16)}<strong>Error</strong><p>${esc(S.error)}</p><button class="btn sm" id="dismiss">Dismiss</button>`;
   const live = D.findings.filter(f => f.old_key_status === "live");
   $("#live-key").hidden = !live.length;
   if (live.length) $("#live-key").innerHTML = `${I.fail(16)}<strong>Unrevoked Key: ${esc(live.map(f => f.handle).join(", "))} (Old Key Still Live)</strong><p>The provider still accepts ${live.length === 1 ? "this key" : "these keys"}. Changing the code does not revoke a key.</p>`;
-  $("#plan").hidden = !pending;
-  if (pending) $("#plan").innerHTML = `<strong>Preview Only</strong><p>Nothing is written yet. Apply Fix rewrites ${plural(D.preview.files.length, "file")}, stores the old values in ${esc(vaultName(D.preview.vault))} and signs a receipt.</p>`;
 }
 function render() {
   const id = document.activeElement && document.activeElement.id;
@@ -356,50 +407,56 @@ async function run(name, work, done) {
   S.busy = null; render();
 }
 let previewedAt = 0;
-const runPreview = async () => {
+const preview = auto => run("sweep", () => api("/api/sweep/preview", { vault: S.vault, auto }), "Preview ready").then(() => { previewedAt = Date.now(); });
+const runPreview = () => {
   if (S.busy || isPending() || !fixable()) return;
   S.view = 1;
-  await run("sweep", () => api("/api/sweep/preview", { vault: S.vault, ...modelChoice() }), "Preview ready");
-  previewedAt = Date.now();
+  return preview(false);
 };
-const runCheck = () => { if (S.busy || !D.findings.length) return; S.view = 2; run("check", () => api("/api/check", { vault: S.vault }), "Check done"); };
-const apply = () => run("apply", () => {
-  if (!isPending()) throw new Error("The vault or the rewriter changed, so the preview was dropped. Preview the fix again.");
-  return api("/api/sweep/apply", { plan_id: D.preview.plan_id });
-}, "Fix applied");
+/* The local vault is only a file, so its preview needs no click. Other vaults can ask the user to sign in. */
+async function autoPreview() {
+  if (S.busy || D.preview || !fixable() || S.vault !== "local") return;
+  const before = S.error;
+  await preview(true);
+  // Looking again can show that nothing is left to fix, which is no error.
+  if (S.error && !fixable()) S.error = null;
+  S.error = S.error || before;
+  render();
+}
+const runCheck = () => {
+  if (S.busy || !D.findings.length) return;
+  S.view = 2;
+  run("check", () => api("/api/check", { vault: S.vault }), "Check done");
+};
+const apply = async () => {
+  await run("apply", () => {
+    if (!isPending()) throw new Error("The vault changed, so the preview was dropped. Preview the fix again.");
+    return api("/api/sweep/apply", { plan_id: D.preview.plan_id });
+  }, "Fix applied");
+  // A file changed since the preview, so show the fix for the file as it is now.
+  if (S.error) await autoPreview();
+};
 const cancel = () => run("cancel", () => api("/api/sweep/cancel", {}), "Preview dropped");
-/* A double click on Preview Fix must not also apply it. */
-const runFix = () => { if (!isPending()) runPreview(); else if (Date.now() - previewedAt > 700) apply(); };
+/* The change is on the Findings tab, so it is applied only from there. A double click must not apply it. */
+const runFix = () => {
+  if (!isPending()) runPreview();
+  else if (S.view !== 1) { go(1); previewedAt = Date.now(); }
+  else if (Date.now() - previewedAt > 700) apply();
+};
 const rescan = async () => {
   await run("scan", () => api("/api/scan", {}), "Scan done");
-  if (!S.error) await inspect();
+  if (!S.error) await autoPreview();
 };
-/* A preview belongs to the vault and rewriter it was made with, so another choice drops it. */
+/* A preview belongs to the vault it was made with, so another choice drops it. */
 let settling = Promise.resolve();
 function choiceChanged() {
-  render();
+  S.error = null; render();
   settling = settling.then(async () => {
-    if (isPending()) {
-      try { D = await api("/api/sweep/cancel", {}); } catch (e) { S.error = e.message; }
-    }
-    await inspect();
+    if (!isPending()) return;
+    try { D = await api("/api/sweep/cancel", {}); } catch (e) { S.error = e.message; }
+    render();
   });
-}
-let inspection = 0;
-async function inspect() {
-  const mine = ++inspection;
-  dryRequest = null;
-  if (choiceReady()) {
-    try {
-      const data = await api("/api/guard", { vault: S.vault, ...modelChoice() });
-      if (mine !== inspection) return;
-      dryRequest = data.request;
-      S.error = null;
-    } catch (e) {
-      if (mine === inspection && !/still running/.test(e.message)) S.error = e.message;
-    }
-  }
-  render();
+  settling.then(autoPreview);
 }
 
 /* ---------- copy ---------- */
@@ -420,7 +477,7 @@ async function copyAs(id, text) {
 }
 const copy = id => copyAs(id, id === "copyJson" ? receiptText() : R.comment);
 async function copyPrompt(handle, id) {
-  try { await copyAs(id, (await api("/api/t3/prompt?" + new URLSearchParams({ handle }))).prompt); }
+  try { await copyAs(id, (await api("/api/t3/prompt?" + new URLSearchParams({ handle, vault: S.vault }))).prompt); }
   catch (e) { S.error = e.message; render(); }
 }
 
@@ -428,17 +485,21 @@ async function copyPrompt(handle, id) {
 const menus = {};
 function buildMenu(root) {
   const key = root.dataset.sel, btn = $("button", root), ul = $("ul", root);
-  const options = () => D.vaults.map(v => [v.id, v.label, v.note]);
+  const options = () => D.vaults;
+  const chosenAt = () => Math.max(0, options().findIndex(o => o.id === S[key]));
+  const label = () => { $(".val", btn).textContent = options()[chosenAt()].label; };
   let cur = 0;
   const show = i => { const n = ul.children.length; cur = (i + n) % n; [...ul.children].forEach((li, j) => li.classList.toggle("cur", j === cur)); ul.setAttribute("aria-activedescendant", `${key}-${cur}`); };
+  const step = i => { show(i); ul.children[cur].scrollIntoView({ block: "nearest" }); };
   const close = back => { if (ul.hidden) return; ul.hidden = true; btn.setAttribute("aria-expanded", "false"); if (back) btn.focus(); };
   const open = () => {
+    if (btn.disabled) return;
     Object.values(menus).forEach(m => m.close());
-    ul.innerHTML = options().map(([id, label, note], i) => `<li role="option" id="${key}-${i}" data-i="${i}" aria-selected="${id === S[key]}">${esc(label)} <small>${esc(cap(note))}</small>${I.check}</li>`).join("");
-    ul.hidden = false; btn.setAttribute("aria-expanded", "true"); show(Math.max(0, options().findIndex(o => o[0] === S[key]))); ul.focus();
+    ul.innerHTML = options().map((o, i) => `<li role="option" id="${key}-${i}" data-i="${i}" aria-selected="${o.id === S[key]}">${esc(o.label)} <small>${esc(cap(o.note || ""))}</small>${I.check}</li>`).join("");
+    ul.hidden = false; btn.setAttribute("aria-expanded", "true"); step(chosenAt()); ul.focus();
   };
   const choose = i => {
-    const chosen = options()[i][0], changed = chosen !== S[key];
+    const chosen = options()[i].id, changed = chosen !== S[key];
     S[key] = chosen; close(true);
     if (changed) choiceChanged();
   };
@@ -448,12 +509,12 @@ function buildMenu(root) {
   ul.addEventListener("mousemove", e => { const li = e.target.closest("li"); if (li && +li.dataset.i !== cur) show(+li.dataset.i); });
   ul.addEventListener("keydown", e => {
     e.stopPropagation();
-    if (e.key === "ArrowDown") show(cur + 1); else if (e.key === "ArrowUp") show(cur - 1);
+    if (e.key === "ArrowDown") step(cur + 1); else if (e.key === "ArrowUp") step(cur - 1);
     else if (e.key === "Enter" || e.key === " ") choose(cur); else if (e.key === "Escape") close(true);
     else if (e.key === "Tab") { close(true); return; } else return;
     e.preventDefault();
   });
-  menus[key] = { open, close, root };
+  menus[key] = { open, close, label, root };
 }
 
 /* ---------- Send to T3 Code ---------- */
@@ -494,7 +555,7 @@ async function t3Refresh(threadsToo) {
   // A list that was still loading is dropped by this newer turn, so ask again.
   threadsToo = threadsToo || (t3Existing() && T.threads === null);
   T.error = null;
-  const q = new URLSearchParams(Object.entries(t).filter(([, v]) => v));
+  const q = new URLSearchParams({ ...Object.fromEntries(Object.entries(t).filter(([, v]) => v)), vault: S.vault });
   t3Handles().forEach(h => q.append("handle", h));
   if (threadsToo) { T.threads = null; if (t3CanRun(t)) T.thread = null; }
   t3Layout(); t3Hint();
@@ -549,7 +610,7 @@ async function sendT3() {
   const t = t3Target(), old = t3Existing(), opened = T.opened;
   T.sending = true; t3Layout(); note("", "Sending…");
   try {
-    const r = await api("/api/t3/send", { ...t, handles: t3Handles(), thread_id: old ? T.thread : null, worktree: old ? null : field("#t3Tree") || null });
+    const r = await api("/api/t3/send", { ...t, vault: S.vault, handles: t3Handles(), thread_id: old ? T.thread : null, worktree: old ? null : field("#t3Tree") || null });
     // The dialog is about another finding by now.
     if (opened !== T.opened) return;
     if (r.deep_link) $("#t3Link").href = r.deep_link;
@@ -582,31 +643,6 @@ $("#key").addEventListener("toggle", e => {
 });
 $("#runCheck").addEventListener("click", runCheck);
 $("#rescan").addEventListener("click", rescan);
-/* ---------- rewriter ---------- */
-/* One dropdown lists the common models under each provider. Picking one sets its provider and model ID. */
-function buildRewriter() {
-  const opt = (value, label) => '<option value="' + esc(value) + '">' + esc(label) + '</option>';
-  $("#rewriter").innerHTML = opt("", DETERMINISTIC)
-    + D.model_catalog.map(g => '<optgroup label="' + esc(g.label) + '">' + g.models.map(m => opt(g.id + "|" + m.id, m.label)).join("") + '</optgroup>').join("")
-    + '<optgroup label="Custom / Local">' + opt(CUSTOM, "Custom Model ID (OpenAI-Compatible / Ollama / Other)...") + '</optgroup>';
-  $("#rewriter").value = "";
-  $("#customProvider").innerHTML = D.providers.map(p => opt(p.id, p.label)).join("");
-  $("#customProvider").value = "openai-compatible";
-}
-function readRewriter() {
-  const value = $("#rewriter").value;
-  S.custom = value === CUSTOM;
-  if (!value) { S.provider = ""; S.model = ""; }
-  else if (S.custom) { S.provider = $("#customProvider").value; S.model = $("#modelId").value.trim(); }
-  else { [S.provider, S.model] = value.split("|"); }
-}
-function rewriterChanged() {
-  readRewriter(); choiceChanged();
-}
-$("#rewriter").addEventListener("change", rewriterChanged);
-$("#customProvider").addEventListener("change", () => { $("#baseUrl").value = ""; rewriterChanged(); });
-$("#modelId").addEventListener("change", rewriterChanged);
-$("#baseUrl").addEventListener("change", rewriterChanged);
 $("#t3Close").addEventListener("click", () => $("#t3").close());
 $("#t3Send").addEventListener("click", sendT3);
 $("#t3Copy").addEventListener("click", async () => {
@@ -632,7 +668,7 @@ $(".tabs").addEventListener("keydown", e => {
 document.addEventListener("keydown", e => {
   if (!D || $("#t3").open || e.metaKey || e.ctrlKey || e.altKey || e.target.closest("input,select,textarea")) return;
   const map = { 1: () => go(1), 2: () => go(2), 3: () => go(3), j: () => pick(S.sel + 1), k: () => pick(S.sel - 1),
-    v: () => menus.vault.open(), m: () => $("#rewriter").focus(), s: runPreview, c: runCheck };
+    v: () => menus.vault.open(), s: runPreview, c: runCheck };
   const action = map[e.key.toLowerCase()];
   if (action && !(e.repeat && !/^[jk]$/i.test(e.key))) { e.preventDefault(); action(); }
 });
@@ -647,7 +683,6 @@ document.addEventListener("keydown", e => {
   }
   S.vault = D.vault;
   document.querySelectorAll(".bar .sel").forEach(buildMenu);
-  buildRewriter();
   render();
-  inspect();
+  autoPreview();
 })();

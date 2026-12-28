@@ -5,7 +5,9 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from ashline.diff import redacted_rows
+import pytest
+
+from ashline.diff import current_rows, redacted_rows
 from ashline.scanner import Finding
 from ashline.wire import LeakGuard
 from tests import fakes
@@ -73,3 +75,35 @@ def test_long_file_shows_the_same_rows_as_a_short_one() -> None:
         return "\n".join(old), "\n".join(old).replace(KEY, "${T}")
 
     assert _rows(*pair(20)) == _rows(*pair(4))
+
+
+@pytest.mark.parametrize(
+    ("path", "line", "reads"),
+    [
+        ("a.py", 't = os.environ["KEY"]', True),
+        ("a.py", "t = os.environ.get('KEY')", True),
+        ("a.py", 'h = f"Bearer {KEY}"', False),
+        ("a.py", 't = os.environ["KEY_2"]', False),
+        ("a.js", "t = process.env.KEY", True),
+        ("a.js", "t = `Bearer ${KEY}`", False),
+        ("a.go", 't := os.Getenv("KEY")', True),
+        ("a.rb", 't = ENV.fetch("KEY")', True),
+        ("a.cs", 'var t = System.Environment.GetEnvironmentVariable("KEY");', True),
+        ("a.sh", 'curl -H "$KEY"', True),
+        ("a.yaml", 'key: "${KEY}"', True),
+        ("a.yaml", 'key: "${KEY_2}"', False),
+    ],
+)
+def test_current_rows_marks_only_the_lookup(path: str, line: str, reads: bool) -> None:
+    rows = current_rows(path, f"first\n{line}\nlast\n", "KEY", [], LeakGuard())
+    expected = [["=", None, 1, "first"], ["+", None, 2, line], ["=", None, 3, "last"]]
+    assert rows == (expected if reads else [])
+
+
+def test_current_rows_skips_what_is_far_away() -> None:
+    lines = [f"x{i}" for i in range(1, 61)]
+    lines[9] = lines[49] = 'os.environ["KEY"]'
+    rows = current_rows("a.py", "\n".join(lines), "KEY", [], LeakGuard()) or []
+    assert [r[2] for r in rows if r[0] == "+"] == [10, 50]
+    assert [r[0] for r in rows].count("@") == 1
+    assert len(rows) == 2 * 17 + 1

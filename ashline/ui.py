@@ -31,7 +31,7 @@ import httpx
 
 from ashline import __version__, t3
 from ashline.consoles import get_console_url
-from ashline.diff import redacted_rows
+from ashline.diff import current_rows, redacted_rows
 from ashline.engine import (
     VAULT_NAMES,
     Scan,
@@ -48,25 +48,17 @@ from ashline.engine import (
     safe_detail,
     vault_value,
 )
-from ashline.llm import COMMON_MODELS, PROVIDER_DEFAULTS, LLMClient, LLMError
 from ashline.receipt import evaluate_receipt, public_view, render_report
 from ashline.rewriter import read_source, redact_snippet
 from ashline.scanner import Finding, env_var_for
 from ashline.vaults.local import LocalVault, VaultFileError
 from ashline.verifiers import VerifyResult, get_verifier
-from ashline.wire import LeakGuard, WireLeakError
+from ashline.wire import LeakGuard
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 4319
 _MAX_BODY = 64 * 1024
 
-_PROVIDER_LABELS = {
-    "openai": "OpenAI",
-    "anthropic": "Anthropic",
-    "gemini": "Google Gemini",
-    "xai": "xAI",
-    "openai-compatible": "Local / Ollama (OpenAI-compatible)",
-}
 _KEY_ENVS = {
     "openai": ("OPENAI_API_KEY",),
     "anthropic": ("ANTHROPIC_API_KEY",),
@@ -166,8 +158,6 @@ class Session:
             for file in view["files"] if view else ():
                 if guard.contains_secret("\n".join(row[3] for row in file["rows"])):
                     file.update(rows=[], withheld=True)
-            if view and guard.contains_secret(json.dumps(view["request"])):
-                view["request"] = {**view["request"], "body": None}
 
     def _rescan(self) -> None:
         scan = Scan(self.path)
@@ -268,8 +258,6 @@ class Session:
             "vaults": self._vaults(),
             "vault": self._vault_in_use(),
             "vault_file_tracked": LocalVault(self.scan.root / ".env").tracked(),
-            "providers": self._providers(),
-            "model_catalog": self._model_catalog(),
             "t3_installed": t3.installed(),
             "preview": self.plan.view if self.plan else self.applied,
             "check_log": self.check_log,
@@ -291,29 +279,6 @@ class Session:
                 "note": "" if available[name] else needs[name],
             }
             for name in VAULT_NAMES
-        ]
-
-    def _providers(self) -> list[dict[str, Any]]:
-        return [
-            {
-                "id": name,
-                "label": _PROVIDER_LABELS.get(name, name),
-                "model": (os.environ.get("ASHLINE_MODEL") or "").strip(),
-                "needs_base_url": not defaults["base_url"]
-                and not os.environ.get("ASHLINE_BASE_URL"),
-            }
-            for name, defaults in PROVIDER_DEFAULTS.items()
-        ]
-
-    def _model_catalog(self) -> list[dict[str, Any]]:
-        """Common models per provider for the Rewriter dropdown. Never a default choice."""
-        return [
-            {
-                "id": name,
-                "label": _PROVIDER_LABELS.get(name, name),
-                "models": [{"id": model_id, "label": label} for model_id, label in models],
-            }
-            for name, models in COMMON_MODELS.items()
         ]
 
     def receipt(self) -> dict[str, Any]:
@@ -341,6 +306,23 @@ class Session:
             "made_for_head": shown is not None and shown.get("commit_sha") == commit,
         }
 
+    def code(self, data: dict[str, Any]) -> dict[str, Any]:
+        """The lines that read a finding's variable now, or the problem with showing them."""
+        handle = _text(data, "handle")
+        f = next((f for f in self.scan.findings if f.handle == handle), None)
+        if f is None:
+            raise ApiError(404, "No such finding.")
+        name = self._env_vars()[f.handle]
+        text = self.scan.read(f.file_path, searchable_only=True)
+        if text is None:
+            return {"rows": [], "problem": "unreadable" if os.path.lexists(f.file_path) else "gone"}
+        if name is None:
+            return {"rows": [], "problem": "not_found"}
+        rows = current_rows(f.file_path, text, name, self.scan.findings, self.outbound)
+        if rows is None:
+            return {"rows": [], "problem": "withheld"}
+        return {"rows": rows, "problem": None if rows else "not_found"}
+
     # --- actions ---
 
     def rescan(self, _data: dict[str, Any]) -> dict[str, Any]:
@@ -363,35 +345,11 @@ class Session:
             detail = safe_detail(exc)
         raise ApiError(400, f"Vault error: {detail}")
 
-    def _client(self, data: dict[str, Any], guard: LeakGuard) -> LLMClient | None:
-        provider = _text(data, "provider", 64)
-        if provider is None:
-            return None
-        return LLMClient(
-            provider=provider,
-            model=_text(data, "model", 200),
-            base_url=_text(data, "base_url", 2000),
-            leak_guard=guard,
-        )
-
-    def inspect(self, data: dict[str, Any]) -> dict[str, Any]:
-        """Show the request a model would get, without sending it."""
-        job = self._new_job(self._vault_name(data))
-        client = self._client(data, job.guard)
-        if client is None or not job.rewritable:
-            return {"request": None}
-        with client:
-            return {"request": self._request_view(client, job, sent=False)}
-
-    def _request_view(self, client: LLMClient, job: Sweep, sent: bool) -> dict[str, Any]:
-        view = client.describe_request(job.model_prompt())
-        blocked = job.guard.contains_secret(json.dumps(view))
-        if blocked:
-            view = {**view, "body": None}
-        return {**view, "sent": sent and not blocked, "blocked": blocked}
-
     def preview(self, data: dict[str, Any]) -> dict[str, Any]:
-        """Plan a sweep and return its redacted diff. Changes no file and no vault."""
+        """Plan a sweep and return its redacted diff. Changes no file and no vault.
+
+        Always the built-in rewrite. Only the CLI can ask a model.
+        """
         # Files can have been edited, moved or checked out again since the scan.
         self.scan.locate()
         job = self._new_job(self._vault_name(data))
@@ -404,20 +362,6 @@ class Session:
         except Exception as exc:
             raise ApiError(502, f"Vault error: {safe_detail(exc)}") from None
 
-        request: dict[str, Any] | None = None
-        model_error: str | None = None
-        blocked = False
-        client = self._client(data, job.guard)
-        if client is not None:
-            with client:
-                try:
-                    job.ask_model(client)
-                except Exception as exc:
-                    model_error = safe_detail(exc)
-                    blocked = isinstance(exc, WireLeakError)
-                request = self._request_view(client, job, sent=not blocked)
-                request["blocked"] = request["blocked"] or blocked
-
         try:
             job.assign()
         except Exception as exc:
@@ -427,10 +371,9 @@ class Session:
         rewrites = job.rewrites(warnings.append)
         view: dict[str, Any] = {
             "applied": False,
+            # Made by the page itself when it opened, not by a click.
+            "auto": data.get("auto") is True,
             "vault": job.vault.name,
-            "request": request,
-            "model_error": model_error,
-            "requests_blocked": job.guard.wire_secrets_sent,
             "warnings": [
                 redact_snippet(w.replace(str(self.scan.root) + os.sep, ""), self.scan.findings)
                 for w in warnings
@@ -494,7 +437,9 @@ class Session:
             if not Path(path).is_file() or read_source(Path(path)) != original:
                 self.plan = None
                 raise ApiError(
-                    409, "A file changed since the preview. No code was changed. Preview again."
+                    409,
+                    "A file changed since the preview. No code was changed. "
+                    "Look at the new preview before you apply it.",
                 )
 
     def check(self, data: dict[str, Any]) -> dict[str, Any]:
@@ -598,7 +543,16 @@ class Session:
             raise ApiError(404, "No such finding.")
         return chosen
 
-    def _t3_prompt(self, findings: list[Finding]) -> str:
+    def _to_fix(self, findings: list[Finding], vault: str) -> set[str]:
+        """The keys that a sweep with this vault would take out of the code."""
+        kept = str(self.scan.root / ".env") if vault == "local" else None
+        return {
+            f.handle
+            for f in findings
+            if f.handle in self.scan.in_tree and f.file_path != kept
+        }
+
+    def _t3_prompt(self, findings: list[Finding], vault: str) -> str:
         words = {"live": "still live", "revoked": "revoked", "unknown": "unknown"}
         statuses = {
             handle: words.get(r.old_key_status, "unknown")
@@ -612,7 +566,18 @@ class Session:
             self.outbound,
             self.scan.root,
             self.scan.lines,
+            to_fix=self._to_fix(findings, vault),
+            by_hand=self.scan.encoded,
+            vault=vault,
+            sweep_fixes_more=self._to_fix(self.scan.findings, vault)
+            > self._to_fix(findings, vault),
+            untrack_env=vault == "local"
+            and any(f.file_path == str(self.scan.root / ".env") for f in findings)
+            and LocalVault(self.scan.root / ".env").tracked(),
         )
+
+    def _prompt_vault(self, data: dict[str, Any]) -> str:
+        return self._vault_name(data) if _text(data, "vault") else self._vault_in_use()
 
     def t3_environments(self) -> dict[str, Any]:
         return {**t3.list_environments(self.outbound), "project": str(self.scan.root)}
@@ -622,7 +587,7 @@ class Session:
 
     def t3_prompt(self, data: dict[str, Any]) -> dict[str, Any]:
         """The prompt, and the draft link for the chosen target."""
-        prompt = self._t3_prompt(self._chosen(data))
+        prompt = self._t3_prompt(self._chosen(data), self._prompt_vault(data))
         repo = t3.github_repo(origin_url(self.path))
         link = t3.draft_link(self._target(data), prompt, _text(data, "thread_id", 200), repo)
         return {"prompt": prompt, "deep_link": link, "length": len(prompt), "raw_secrets": 0}
@@ -632,6 +597,8 @@ class Session:
         findings = self._chosen(data)
         names = ", ".join(f.handle for f in findings[:3]) + ("..." if len(findings) > 3 else "")
         target, thread_id = self._target(data), _text(data, "thread_id", 200)
+        vault = self._prompt_vault(data)
+        todo = "fix" if self._to_fix(findings, vault) else "finish cleanup of"
         if thread_id and target.can_run:
             t3.check_thread_id(thread_id)
             # The list in the page can be old, and t3 would deliver the prompt as an answer.
@@ -643,10 +610,10 @@ class Session:
                         )
         return t3.send(
             target,
-            self._t3_prompt(findings),
+            self._t3_prompt(findings, vault),
             self.outbound,
             thread_id=thread_id,
-            title=f"Ashline: finish cleanup of {names}",
+            title=f"Ashline: {todo} {names}",
             worktree=_text(data, "worktree", 200),
             repo=t3.github_repo(origin_url(self.path)),
         )
@@ -701,7 +668,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._route(body)
         except ApiError as exc:
             self._send_json(exc.status, {"error": str(exc)})
-        except (t3.T3Error, SweepError, LLMError, WireLeakError) as exc:
+        except (t3.T3Error, SweepError) as exc:
             self._send_json(400, {"error": str(exc)})
         except ConnectionError:
             pass
@@ -761,6 +728,7 @@ class _Handler(BaseHTTPRequestHandler):
             reads: dict[str, Callable[[], dict[str, Any]]] = {
                 "/api/state": session.state,
                 "/api/receipt": session.receipt,
+                "/api/code": lambda: session.code(query),
                 "/api/t3/environments": session.t3_environments,
                 "/api/t3/threads": lambda: session.t3_threads(query),
                 "/api/t3/prompt": lambda: session.t3_prompt(query),
@@ -774,7 +742,6 @@ class _Handler(BaseHTTPRequestHandler):
             raise ApiError(405, "Method not allowed.")
         actions: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
             "/api/scan": session.rescan,
-            "/api/guard": session.inspect,
             "/api/sweep/preview": session.preview,
             "/api/sweep/apply": session.apply,
             "/api/sweep/cancel": session.cancel,

@@ -373,7 +373,7 @@ class Scan:
         in_tree: set[str] = set()
         encoded: set[str] = set()
         for f in self.findings:
-            text = self._read(f.file_path)
+            text = self.read(f.file_path)
             index = -1 if text is None else text.find(f._raw_value)
             if text is not None and index >= 0:
                 in_tree.add(f.handle)
@@ -383,7 +383,7 @@ class Scan:
         self.in_tree, self.encoded = in_tree, encoded
         self.find_copies()
 
-    def _read(self, file_path: str, searchable_only: bool = False) -> str | None:
+    def read(self, file_path: str, searchable_only: bool = False) -> str | None:
         """The file with LF line endings, or None for a link or anything outside the root."""
         path = Path(file_path)
         if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(self.root):
@@ -395,7 +395,7 @@ class Scan:
 
     def holds_encoded(self, finding: Finding) -> bool:
         """Whether the finding's file holds its value in another encoding."""
-        text = self._read(finding.file_path, searchable_only=True)
+        text = self.read(finding.file_path, searchable_only=True)
         guard = LeakGuard()
         guard.register(finding._raw_value)
         return text is not None and guard.contains_secret(text)
@@ -405,7 +405,7 @@ class Scan:
         known = {(f.file_path, f._raw_value) for f in self.findings if f.handle in self.in_tree}
         leaks = {f._raw_value: f for f in reversed(self.findings)}
         for file_path in _tracked_files(self.root):
-            text = self._read(file_path, searchable_only=True)
+            text = self.read(file_path, searchable_only=True)
             for raw, leak in reversed(leaks.items()) if text else ():
                 index = _find_value(text or "", raw)
                 if index < 0 or (file_path, raw) in known:

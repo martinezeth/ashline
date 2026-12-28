@@ -14,7 +14,7 @@
 <header>
   <div class="brand">
     <svg width="18" height="18" viewBox="0 0 18 18" fill="#ededef" aria-hidden="true"><path d="M0 8h6v2H0zM7 4h8v6H7zM16 8h2v2h-2zM0 13h18v2H0z"/></svg>
-    ashline
+    Ashline
   </div>
   <div class="repo mono" id="repo"></div>
   <div class="tabs" role="tablist" aria-label="Views">
@@ -30,13 +30,6 @@
     <button id="btnVault" aria-haspopup="listbox" aria-expanded="false" title="Where the old values are stored"><span class="t3">Vault</span><span class="val"></span><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" class="t3" aria-hidden="true"><path d="m3 4.5 3 3 3-3"/></svg></button>
     <ul class="menu" role="listbox" aria-label="Vault" tabindex="-1" hidden></ul>
   </div>
-  <label class="rw" for="rewriter" title="How the replacement code is written. The built-in rewrite uses no AI. An LLM is optional and never sees a detected secret.">
-    <span class="t3">Rewriter</span>
-    <select id="rewriter"><option value="">Deterministic (No LLM)</option></select>
-  </label>
-  <select class="field" id="customProvider" aria-label="Custom Provider" hidden></select>
-  <input class="field" id="baseUrl" aria-label="Base URL" placeholder="http://localhost:11434/v1" spellcheck="false" autocomplete="off" hidden>
-  <input class="field" id="modelId" aria-label="Custom Model ID" placeholder="Model ID" spellcheck="false" autocomplete="off" hidden>
   <div class="grow"></div>
   <button class="btn" id="rescan" title="Run gitleaks again on this repository's commits">Rescan</button>
   <button class="btn" id="cancel" title="Drop the preview. Nothing has been written." hidden>Cancel</button>
@@ -46,7 +39,6 @@
 
 <div class="banner" id="error" role="alert" hidden></div>
 <div class="banner" id="live-key" role="alert" hidden></div>
-<div class="banner info" id="plan" hidden></div>
 
 <main>
   <section class="view" id="v1" role="tabpanel" aria-labelledby="tab1">
@@ -58,11 +50,11 @@
 </main>
 
 <footer>
-  <span id="foot">Runs only on this computer (127.0.0.1).</span>
+  <span id="foot"></span>
   <div class="keys">
     <span><kbd>J / K</kbd> Next / Previous Finding</span>
-    <span><kbd>V</kbd> Vault</span><span><kbd>M</kbd> Rewriter</span>
-    <span><kbd>S</kbd> Preview Fix</span><span><kbd>C</kbd> Check Old Keys</span>
+    <span id="keyV"><kbd>V</kbd> Vault</span><span id="keyS" hidden><kbd>S</kbd> Preview Fix</span>
+    <span><kbd>C</kbd> Check Keys</span>
   </div>
 </footer>
 
