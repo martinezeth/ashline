@@ -20,7 +20,7 @@ https://github.com/user-attachments/assets/ccaf7361-542a-4063-82b1-6191f767b07f
 
 Replacing a hardcoded API key with `os.environ["GITHUB_TOKEN"]` does not turn the key off—anyone with git history still has a live secret.
 
-Ashline runs **locally on your machine** (no Ashline server, no SaaS account). It scans commits with [gitleaks](https://github.com/gitleaks/gitleaks), moves leaked values into a vault, rewrites your code to read env vars, optionally checks the issuing provider's API to prove each old key is dead, and signs an Ed25519 receipt (`.ashline/receipt.json`) that CI can enforce before a PR merges.
+Ashline runs **locally on your machine** (no Ashline server, no SaaS account). It scans commits with [gitleaks](https://github.com/gitleaks/gitleaks), moves leaked values into a vault, rewrites your code to read env vars, optionally checks the issuing provider's API to prove each old key is dead, and writes a **signed proof file** (`.ashline/receipt.json`) listing each leaked key and whether it's confirmed dead. The signature means nobody can edit the file to fake a pass, so a GitHub Action can check it before a PR merges.
 
 **Status: beta.** Core local flows, web UI, GitHub token checks, and the GitHub Action are live-tested; other providers and vaults are mock-tested ([details](#testing-status)).
 
@@ -115,7 +115,7 @@ Ashline works out of the box with a local `.env` file (`--vault local`, mode `06
    cat ~/.config/ashline/ashline.pub
    ```
 2. In GitHub, go to **Settings → Secrets and variables → Actions → Variables** and add `ASHLINE_PUBLIC_KEY` with the PEM text from `ashline.pub` (never commit the public key inside the repo).
-3. Add `.github/workflows/ashline-gate.yml` and commit `.ashline/receipt.json` with your fix PR:
+3. Add `.github/workflows/ashline-gate.yml` and commit `.ashline/receipt.json` (the signed proof file) with your fix PR:
    ```yaml
    name: Ashline PR Gate
    on: pull_request
@@ -210,7 +210,7 @@ flowchart LR
   E --> F[GitHub PR Gate]
 ```
 
-Ashline delegates detection to gitleaks (honoring `.gitleaks.toml`), rewrites tracked files across 10 languages (Python, JS/TS, shell, Go, Ruby, Java, Kotlin, PHP, C#), and signs `.ashline/receipt.json` with your local Ed25519 key (`~/.config/ashline/ashline.pem`, mode `0600`). You still revoke keys in your provider's console—rewriting code never removes a secret from git history (use [git-filter-repo](https://github.com/newren/git-filter-repo) or [BFG](https://rtyley.github.io/bfg-repo-cleaner/) if you also want to scrub history).
+Ashline delegates detection to gitleaks (honoring `.gitleaks.toml`), rewrites tracked files across 10 languages (Python, JS/TS, shell, Go, Ruby, Java, Kotlin, PHP, C#), and signs `.ashline/receipt.json` with your local Ed25519 key (the same kind of signing key SSH uses) (`~/.config/ashline/ashline.pem`, mode `0600`). You still revoke keys in your provider's console—rewriting code never removes a secret from git history (use [git-filter-repo](https://github.com/newren/git-filter-repo) or [BFG](https://rtyley.github.io/bfg-repo-cleaner/) if you also want to scrub history).
 
 <details>
 <summary><strong>CLI Commands, Exit Codes & Leak Guard Threat Model</strong></summary>
