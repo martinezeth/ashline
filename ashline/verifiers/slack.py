@@ -11,12 +11,15 @@ _DEAD_TOKEN_ERRORS = frozenset({"token_revoked", "token_expired", "account_inact
 @_register
 class SlackVerifier(BaseVerifier):
     provider = "slack"
+    hosts = ("slack.com",)
+
+    @classmethod
+    def accepts(cls, key: str) -> bool:
+        # Webhook URLs and app-level tokens cannot be checked with auth.test.
+        return key.startswith("xox")
 
     @classmethod
     def _check_key(cls, key: str, client: httpx.Client) -> tuple[str, int | None]:
-        if not key.startswith("xox"):
-            # Webhook URLs and app-level tokens cannot be checked with auth.test.
-            return ("unknown", None)
         resp = client.post(
             "https://slack.com/api/auth.test",
             headers={

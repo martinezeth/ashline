@@ -296,6 +296,7 @@ def test_e2e_sweep_old_key_revoked_receipt_passes(tmp_path: Path) -> None:
                 "--private-key",
                 str(key_dir / "ashline.pem"),
                 "--yes",
+                "--verify",
             ],
         )
     assert sweep_result.exit_code == 0
@@ -364,6 +365,7 @@ def test_e2e_sweep_old_key_still_live_receipt_fails(tmp_path: Path) -> None:
                 "--private-key",
                 str(key_dir / "ashline.pem"),
                 "--yes",
+                "--verify",
             ],
         )
     assert sweep_result.exit_code == 1

@@ -8,13 +8,13 @@ import re
 import secrets
 import subprocess
 from collections.abc import Callable
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
 
+from ashline.consoles import get_console_url
 from ashline.llm import LLMClient, LLMError, PatchEdit
 from ashline.names import EntryNames
 from ashline.receipt import (
@@ -317,18 +317,118 @@ def find_aws_pair(findings: list[Finding], target: Finding) -> tuple[Finding, Fi
     return (target, partner) if is_aws_access_key_id(target._raw_value) else (partner, target)
 
 
-def _without_github_verdict(result: VerifyResult) -> VerifyResult:
-    """github.com also refuses live tokens of a company's own GitHub server."""
+_STRIPE_RE = re.compile(r"Stripe(?![sd]\b)|(?<![A-Za-z])stripe(?![sd]\b)|STRIPE(?![SD]\b)")
+_NOT_STRIPE_RE = re.compile(r"paystack|clerk", re.IGNORECASE)
 
-    def status(value: str) -> str:
-        return "unknown" if value == "revoked" else value
 
-    return replace(
-        result,
-        old_key_status=status(result.old_key_status),
-        new_key_status=status(result.new_key_status),
-        agent_claim_verified=False,
-    )
+def _names_stripe(text: str) -> bool | None:
+    """Whether text says a key is Stripe's. None if it names nobody."""
+    if _NOT_STRIPE_RE.search(text):
+        return False
+    return True if _STRIPE_RE.search(text) else None
+
+
+def issued_by_stripe(root: Path, findings: list[Finding], raw: str) -> bool:
+    """Whether the code that leaked raw says it is a Stripe key.
+
+    Paystack and Clerk keys start with sk_live_ and sk_test_ too. The commits are read, not the
+    files: a rewrite puts STRIPE_API_KEY in the file, which would prove nothing.
+    """
+    if raw.startswith("rk_"):
+        return True
+    verdicts: set[bool | None] = set()
+    for f in findings:
+        if f._raw_value != raw or not f.commit:
+            continue
+        name = Path(f.file_path).relative_to(root).as_posix()
+        shown = subprocess.run(
+            ["git", "-C", str(root), "show", f"{f.commit}:{name}"], capture_output=True
+        )
+        text = shown.stdout.decode("utf-8", "replace") if shown.returncode == 0 else ""
+        # The line with the key is the best witness: one file can list keys of several services.
+        lines = [line.replace(raw, "") for line in text.split("\n") if raw in line]
+        on_line = _names_stripe("\n".join(lines))
+        whole = _names_stripe(f"{name}\n{text.replace(raw, '')}")
+        verdicts.add(whole if on_line is None else on_line)
+    return True in verdicts and False not in verdicts
+
+
+# Why a key is not sent to anyone.
+SKIP_REASONS = {
+    "no_check": "Ashline has no check for this provider",
+    "aws_pair": "needs both the AWS access key ID and secret",
+    "kind": "this kind of key cannot be checked",
+    "issuer": "Ashline cannot tell who issued this key",
+}
+
+
+class CheckPlan:
+    """What a Deterministic Check sends, and where. Made before anything is sent."""
+
+    def __init__(self, scan: Scan) -> None:
+        # The key to send for each finding, by handle, and why the others are not sent.
+        self.old_keys: dict[str, str] = {}
+        self.skipped: dict[str, str] = {}
+        by_provider: dict[str, set[str]] = {}
+        github_repo = on_github(origin_url(scan.path))
+        for f in scan.findings:
+            verifier = get_verifier(f.provider)
+            key: str | None = f._raw_value
+            if f.provider == "aws":
+                # AWS can only be checked with the access key ID and secret together.
+                pair = find_aws_pair(scan.findings, f)
+                key = ":".join(p._raw_value for p in pair) if pair else None
+            if verifier is None:
+                self.skipped[f.handle] = "no_check"
+            elif key is None:
+                self.skipped[f.handle] = "aws_pair"
+            elif not verifier.accepts(key):
+                self.skipped[f.handle] = "kind"
+            elif (f.provider == "github" and not github_repo) or (
+                f.provider == "stripe" and not scan.is_stripe_key(key)
+            ):
+                # The token may belong to a company's own GitHub server, or to another service.
+                self.skipped[f.handle] = "issuer"
+            else:
+                self.old_keys[f.handle] = key
+                by_provider.setdefault(f.provider, set()).add(key)
+        self.count = sum(len(keys) for keys in by_provider.values())
+        self.providers = list(by_provider)
+        verifiers = [v for name in by_provider if (v := get_verifier(name))]
+        self.hosts = [host for v in verifiers for host in v.hosts]
+
+    def short(self) -> str:
+        """What leaves this computer, and where it goes."""
+        if not self.hosts:
+            return "No key will be sent: Ashline cannot check any of these keys."
+        *most, last = self.hosts
+        hosts = f"{', '.join(most)} and {last}" if most else last
+        return f"Sends {self.count} key{'' if self.count == 1 else 's'} over HTTPS to {hosts}"
+
+    def summary(self) -> str:
+        """The same with the reason, as one sentence."""
+        if not self.hosts:
+            return self.short()
+        reason = "it still works" if self.count == 1 else "they still work"
+        return f"{self.short()} to check if {reason}."
+
+    def details(self) -> list[str]:
+        """What else a user should know before agreeing."""
+        if not self.hosts:
+            return []
+        notes = [
+            "Each key goes straight to the company that issued it, never to an Ashline server.",
+            "A new key that you put in the vault is sent to the same place.",
+        ]
+        if "aws" in self.providers:
+            notes.append("AWS gets the access key ID and a signature, never the secret key.")
+        return notes
+
+    def console_url(self, finding: Finding) -> str | None:
+        """Where to revoke the key, unless that would only be a guess."""
+        if self.skipped.get(finding.handle) == "issuer":
+            return None
+        return get_console_url(finding.provider)
 
 
 def _tracked_files(root: Path) -> list[str]:
@@ -366,7 +466,13 @@ class Scan:
         self.encoded: set[str] = set()
         # Where each value is now. A finding holds the line of the commit that leaked it.
         self.lines: dict[str, int] = {}
+        self._stripe_keys: dict[str, bool] = {}
         self.locate()
+
+    def is_stripe_key(self, raw: str) -> bool:
+        if raw not in self._stripe_keys:
+            self._stripe_keys[raw] = issued_by_stripe(self.root, self.findings, raw)
+        return self._stripe_keys[raw]
 
     def locate(self) -> None:
         """Look again at which files hold a leaked value now. Commits are not scanned again."""
@@ -546,40 +652,30 @@ class Sweep:
     def check(
         self,
         http_client: httpx.Client,
-        on_result: Callable[[Finding, VerifyResult | None], None] = lambda _f, _r: None,
+        plan: CheckPlan,
+        on_result: Callable[[Finding, VerifyResult], None] = lambda _f, _r: None,
         on_key: Callable[[Finding, str, str | None], None] = lambda _f, _old, _new: None,
     ) -> dict[str, VerifyResult]:
         """Deterministic Check: ask each provider about its old key, and new key if replaced.
 
-        on_result gets None when half of an AWS key pair is missing. on_key receives raw
-        keys just before they are checked; callers must not output them.
+        Sends only what is in plan, which the user has agreed to. on_key receives raw keys just
+        before they are checked; callers must not output them.
         """
         results: dict[str, VerifyResult] = {}
-        github_repo = on_github(origin_url(self.scan.path))
         for f in self.findings:
             verifier_cls = get_verifier(f.provider)
-            if verifier_cls is None:
+            old_key = plan.old_keys.get(f.handle)
+            if verifier_cls is None or old_key is None:
                 continue
-            old_key: str | None = f._raw_value
             new_key = self._vault_entry(f)
             if f.provider == "aws":
-                # AWS can only be checked with the access key ID and secret together.
-                old_key = new_key = None
-                pair = find_aws_pair(self.findings, f)
-                if pair:
-                    old_key = ":".join(p._raw_value for p in pair)
-                    new_parts = [self._vault_entry(p) for p in pair]
-                    if all(new_parts):
-                        new_key = ":".join(p for p in new_parts if p)
-            if old_key is None:
-                on_result(f, None)
-                continue
+                pair = find_aws_pair(self.findings, f) or ()
+                new_parts = [self._vault_entry(p) for p in pair]
+                new_key = ":".join(p for p in new_parts if p) if all(new_parts) else None
             if new_key == vault_value(old_key):
                 new_key = None
             on_key(f, old_key, new_key)
             result = verifier_cls.verify(old_key, new_key=new_key, http_client=http_client)
-            if f.provider == "github" and not github_repo:
-                result = _without_github_verdict(result)
             results[f.handle] = result
             on_result(f, result)
         return results

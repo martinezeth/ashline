@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import subprocess
+from pathlib import Path
+
+import httpx
 import pytest
 
-from ashline.engine import find_aws_pair, on_github
+from ashline.engine import find_aws_pair, issued_by_stripe, on_github
 from ashline.scanner import Finding
+from ashline.verifiers import get_verifier
 from tests import fakes
 
 ID, ID2 = fakes.aws_key_id(1), fakes.aws_key_id(2)
@@ -82,3 +87,68 @@ class TestAwsPairs:
 )
 def test_on_github(url: str, expected: bool) -> None:
     assert on_github(url) is expected
+
+
+STRIPE = fakes.stripe()
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "sure"),
+    [
+        ("a.py", "STRIPE_KEY = '{}'", True),
+        ("a.js", "import Stripe from 'x'\nnew Client('{}')", True),
+        ("stripe/pay.py", "KEY = '{}'", True),
+        ("a.js", "const myStripeKey = '{}'", True),
+        (".env.example", "STRIPE_KEY={}\nCLERK_SECRET_KEY=x", True),
+        (".env.example", "STRIPE_KEY=x\nCLERK_SECRET_KEY={}", False),
+        (".env.example", "STRIPE_KEY=x\nPAYSTACK_KEY=y\nKEY={}", False),
+        ("a.py", "KEY = '{}'", False),
+        ("a.py", "# rows are striped, with stripes\nKEY = '{}'", False),
+        ("a.py", "paystack.key = '{}'", False),
+    ],
+)
+def test_stripe_key_needs_code_that_says_so(
+    tmp_path: Path, name: str, text: str, sure: bool
+) -> None:
+    def git(*args: str) -> str:
+        command = ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@e.com"]
+        return subprocess.run([*command, *args], capture_output=True, check=True, text=True).stdout
+
+    git("init")
+    path = tmp_path / name
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(text.format(STRIPE))
+    git("add", "-A")
+    git("commit", "-m", "x")
+    # What a rewrite leaves behind proves nothing, so only the commit counts.
+    path.write_text("KEY = os.environ['STRIPE_API_KEY']")
+    leak = Finding(
+        handle="SEC-001", provider="stripe", file_path=str(path), line=1, fingerprint="x",
+        raw_value=STRIPE, commit=git("rev-parse", "HEAD").strip(),
+    )
+    assert issued_by_stripe(tmp_path, [leak], STRIPE) is sure
+    leak.commit = ""
+    assert issued_by_stripe(tmp_path, [leak], STRIPE) is False
+
+
+def test_every_host_is_declared_and_documented() -> None:
+    keys = {
+        "github": fakes.github(), "stripe": STRIPE, "openai": fakes.openai(),
+        "anthropic": fakes.anthropic(), "slack": fakes.slack(),
+        "aws": f"{fakes.aws_key_id()}:{fakes.aws_secret()}",
+    }
+    readme = (Path(__file__).parent.parent / "README.md").read_text()
+    for provider, key in keys.items():
+        asked: list[str] = []
+
+        def reply(request: httpx.Request, asked: list[str] = asked) -> httpx.Response:
+            assert request.url.scheme == "https"
+            asked.append(request.url.host)
+            return httpx.Response(403, text="InvalidClientTokenId")
+
+        verifier = get_verifier(provider)
+        assert verifier is not None
+        verifier.verify(key, http_client=httpx.Client(transport=httpx.MockTransport(reply)))
+        assert tuple(asked) == verifier.hosts
+        for host in verifier.hosts:
+            assert f"`{host}`" in readme

@@ -17,6 +17,13 @@ class VerifyResult:
 
 class BaseVerifier:
     provider: str = ""
+    # Every host that a check can send a key to. Users are shown these names and agree to them.
+    hosts: tuple[str, ...] = ()
+
+    @classmethod
+    def accepts(cls, key: str) -> bool:
+        """Whether key looks like one this provider issued and can judge. Others are never sent."""
+        raise NotImplementedError
 
     @classmethod
     def _check_key(cls, key: str, client: httpx.Client) -> tuple[str, int | None]:
@@ -63,6 +70,8 @@ class BaseVerifier:
 def _safe_check(
     verifier_cls: type[BaseVerifier], key: str, client: httpx.Client
 ) -> tuple[str, int | None]:
+    if not verifier_cls.accepts(key):
+        return ("unknown", None)
     try:
         return verifier_cls._check_key(key, client)
     except (httpx.RequestError, ValueError):

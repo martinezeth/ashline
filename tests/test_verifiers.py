@@ -38,7 +38,7 @@ AWS_HOSTS = (
 
 # provider -> (old key, new key, reply for a dead key)
 _CASES = {
-    "github": ("old_token", "new_token", {"status_code": 401}),
+    "github": ("ghp_old", "ghp_new", {"status_code": 401}),
     "aws": (AWS_KEY, AWS_KEY, {"status_code": 403, "text": "<Code>InvalidClientTokenId</Code>"}),
     "stripe": ("sk_old", "sk_new", {"status_code": 401, "json": STRIPE_DEAD}),
     "openai": ("sk-proj-old", "sk-proj-new", {"status_code": 401, "json": OPENAI_DEAD}),
@@ -145,7 +145,7 @@ def test_network_error_returns_unknown() -> None:
     client = httpx.Client(transport=httpx.MockTransport(handler))
     from ashline.verifiers.github import GitHubVerifier
 
-    result = GitHubVerifier.verify("old_token", http_client=client)
+    result = GitHubVerifier.verify("ghp_old", http_client=client)
     assert result.old_key_status == "unknown"
     assert result.old_http_code is None
     assert result.agent_claim_verified is False
@@ -155,7 +155,7 @@ def test_revoked_old_no_new_key_verified() -> None:
     client = _mock_client([httpx.Response(401)])
     from ashline.verifiers.github import GitHubVerifier
 
-    result = GitHubVerifier.verify("old_token", http_client=client)
+    result = GitHubVerifier.verify("ghp_old", http_client=client)
     assert result.old_key_status == "revoked"
     assert result.new_key_status == "unknown"
     assert result.agent_claim_verified is True

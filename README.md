@@ -10,8 +10,18 @@ Replacing a leaked key in code does not turn the key off. Ashline handles both h
 1. **Finds** leaked secrets in your commits with [gitleaks](https://github.com/gitleaks/gitleaks).
 2. **Rewrites** the code to read environment variables. The rewrite is built in. A model is optional, and it only sees handles such as `SEC-001`.
 3. **Stores** the old values in your vault, so nothing breaks before you rotate.
-4. **Checks** each old key against the provider's API (the Deterministic Check).
+4. **Checks**, if you agree, whether each old key still works, by sending it to the company that issued it (the Deterministic Check).
 5. **Signs** a receipt that a pull request can be gated on (the PR Gate).
+
+> [!IMPORTANT]
+> **The Deterministic Check sends your leaked keys over the internet. It is optional and never runs unless you agree.**
+>
+> - **What is sent:** each old key, and its replacement if you put one in the vault, over HTTPS. AWS gets the access key ID and a signature, not the secret key.
+> - **Where:** straight to the API of the company that issued the key, such as `api.github.com` or `api.stripe.com`, to test if it still works. [Every address is listed here](#deterministic-check). Nothing goes to an Ashline server. There is none.
+> - **When:** only after Ashline has shown you the exact addresses and you agreed: a pop-up with a checkbox in the web UI, a yes or `--verify` in the terminal.
+> - **How to opt out:** use `ashline sweep --no-verify`, or click **Cancel** in the pop-up. Finding, storing and rewriting keys all work without the check.
+>
+> With `--no-verify`, the local `.env` vault and no model, nothing leaves your computer. The 1Password and AWS vaults and an [optional model](#optional-bring-your-own-model-beta) use the network, and are off unless you choose them. If your company has rules about sending credentials to outside services, ask before you agree to a check.
 
 You still revoke the keys yourself, in the provider's console. Ashline tells you where, and whether it worked.
 
@@ -36,7 +46,10 @@ pipx install 'ashline-pkg[aws] @ git+https://github.com/martinezeth/ashline'
 # 1. Look for leaked secrets
 ashline scan .
 
-# 2. Rewrite, store, pause while you rotate, check the old keys, sign a receipt
+# 2. Rewrite, store and sign a receipt. No key is sent to anyone
+ashline sweep . --no-llm --no-verify
+
+# Or also check the old keys: it lists the addresses and asks before it sends them
 ashline sweep . --no-llm
 
 # 3. Verify the receipt
@@ -52,14 +65,14 @@ Once Ashline is installed, tell your agent (Claude Code, Codex, Cursor or any ot
 
 > Run ashline
 
-A program that runs plain `ashline` gets a short guide instead of the help text. In a terminal, `ashline agent` prints the same guide. It explains how to find the keys, show you the changes, apply them and check the old keys, using handles such as `SEC-001` instead of the values. It asks you to revoke the keys, and adds no files to your repository. The guide is advice to the agent. It cannot stop an agent from opening a file that holds a key.
+A program that runs plain `ashline` gets a short guide instead of the help text. In a terminal, `ashline agent` prints the same guide. It explains how to find the keys, show you the changes, apply them and check the old keys, using handles such as `SEC-001` instead of the values. It tells the agent to name the addresses and get your agreement before any key is sent to a provider. It asks you to revoke the keys, and adds no files to your repository. The guide is advice to the agent. It cannot stop an agent from opening a file that holds a key.
 
 ## Commands
 
 | Command | What it does |
 |---------|--------------|
 | `ashline scan [PATH]` | Find leaked secrets in commits. `--staged` scans staged changes, `--log-opts` limits the commit range, `--json` prints JSON |
-| `ashline sweep [PATH]` | Rewrite, store, check and sign. `--vault`, `--provider`, `--model`, `--base-url`, `--no-llm`, `--no-verify`, `--yes`. `--dry-run` shows the changes and writes nothing. `--json` prints JSON and never pauses |
+| `ashline sweep [PATH]` | Rewrite, store, check and sign. `--vault`, `--provider`, `--model`, `--base-url`, `--no-llm`. `--no-verify` sends no key to a provider, `--verify` agrees to it in advance. `--yes` never pauses or asks, and does not count as agreement. `--dry-run` shows the changes and writes nothing. `--json` prints JSON and never pauses |
 | `ashline verify` | Verify a receipt. `--receipt`, `--pubkey`, `--fail-on-unverified`, `--report FILE`, `--json` |
 | `ashline ui [PATH]` | Open the local web UI. `--port`, `--no-open`, `--vault` |
 | `ashline keygen` | Create a signing keypair. `--out-dir`, `--force` |
@@ -94,8 +107,10 @@ flowchart LR
 - **Locate.** Each value is then looked for in every tracked file as it is now, so renamed and copied files are rewritten too. Links, binary files and files over 5 MB are skipped. A copy in base64, URL or hex form is reported for you to replace by hand.
 - **Store.** Each old value goes into the vault and is read back before any code changes. Existing entries are never overwritten: a numbered name such as `GITHUB_TOKEN_2` is used instead. Ashline remembers which entry it used in `~/.config/ashline/vault-names.json`, which holds keyed hashes of the values, not the values.
 - **Rewrite.** Each hardcoded value becomes an environment variable lookup in the file's language. This covers Python, JavaScript, TypeScript, shell, Go, Ruby, Java, Kotlin, PHP and C#. A model's suggestion is used only if it is a plain lookup. In the last six, a key inside a longer string, or where only a constant is allowed, gets a `${VAR}` placeholder and a warning. JSON, TOML, Kubernetes Secrets and unrecognised files get a `${VAR}` placeholder and a warning, because most loaders do not expand it. If a rewrite could break a file, for example a string inside `${...}` in a JavaScript template, the file stays as it is and Ashline tells you to edit it by hand.
-- **Rotate.** Ashline prints the provider's console link and waits. Skip the pause with `--yes`. Put the new key in the same vault entry to have it checked too. For a value that is only in git history and that Ashline never stored, there is no entry to check, and the receipt has `null` as its `env_var`.
-- **Check and sign.** Results go into `.ashline/receipt.json` and `.ashline/receipt.md`.
+- **Rotate.** Ashline prints the provider's console link. Put the new key in the same vault entry to have it checked too. For a value that is only in git history and that Ashline never stored, there is no entry to check, and the receipt has `null` as its `env_var`.
+- **Agree or skip.** Everything up to here is done without sending a key to a provider. Before the check, `ashline sweep` prints how many keys it would send and every hostname, such as `api.github.com`, then asks. The answer is no unless you say yes. In scripts, with `--json` or with `--yes`, nothing is sent unless you add `--verify`. With `--no-verify` it does not ask and sends no key.
+- **Check.** If you agreed, each key goes over HTTPS straight to the API of the company that issued it, to test if it still works.
+- **Sign.** Results go into `.ashline/receipt.json` and `.ashline/receipt.md`.
 
 ### Git history
 
@@ -103,11 +118,31 @@ flowchart LR
 
 ## Deterministic Check
 
-The Deterministic Check sends each old key to its matched provider in a read-only request and reads the answer. No model is involved. The table shows the rules Ashline applies. They are tested with mocked replies, not yet with real keys.
+The Deterministic Check is optional. It sends each old key over HTTPS to the API of the company that issued it, in a read-only request, and reads the answer. That company is the only one that knows if the key still works. No key goes to an Ashline server, and no model is involved. `--no-verify` skips the check.
+
+These are all the addresses it can use:
+
+| Provider | Hosts |
+|----------|-------|
+| GitHub | `api.github.com` |
+| Stripe | `api.stripe.com` |
+| OpenAI | `api.openai.com` |
+| Anthropic | `api.anthropic.com` |
+| Slack | `slack.com` |
+| AWS IAM | `sts.amazonaws.com`. If that does not know the key ID, also `sts.us-gov-west-1.amazonaws.com`, `sts.cn-north-1.amazonaws.com.cn` (China) and `sts.eusc-de-east-1.amazonaws.eu` |
+
+**If Ashline cannot tell who issued a key, it sends it to nobody:**
+
+- A GitHub token is sent only if the repository's `origin` is on github.com. Elsewhere it may belong to a company's own GitHub server.
+- A key that starts with `sk_live_` or `sk_test_` is sent to Stripe only if the code that leaked it names Stripe, and not Paystack or Clerk, whose keys start the same way.
+
+This is judged from the repository, so it can be wrong. For example, a token of a company's own GitHub server in a github.com repository would go to github.com. Look at the addresses before you agree.
+
+The table shows the rules Ashline applies to the answers. Apart from GitHub, they are tested only with mocked replies.
 
 | Provider | Request | Revoked | Live |
 |----------|---------|---------|------|
-| GitHub | `GET /user` | 401, if the repository's `origin` is on github.com | 200 |
+| GitHub | `GET /user` | 401 | 200 |
 | Stripe | `GET /v1/balance` | 401 with `api_key_expired` | 200 |
 | OpenAI | `GET /v1/models` | 401 with `invalid_api_key` | 200 |
 | Anthropic | `GET /v1/models` | 401 | 200 |
@@ -118,7 +153,7 @@ The Deterministic Check sends each old key to its matched provider in a read-onl
 - **HTTP 403 does not prove revocation.** A live key that lacks a permission or scope also gets 403. Apart from the AWS reply above, 403 is recorded as `unknown`.
 - **Everything else is `unknown`**: rate limits, server errors, timeouts. Unknown is never counted as revoked.
 
-Some keys cannot be judged and stay `unknown`: GitHub tokens in a repository hosted elsewhere or without an `origin` (they may belong to a company's own GitHub server), keys of other services that start with `sk_live_`, AWS keys without a clear other half in the same file and commit, temporary `ASIA` keys, Slack webhooks and app tokens, Stripe publishable keys, Anthropic admin and OAuth tokens, and `sk-` keys not recognisably issued by OpenAI. Providers outside this table have no check.
+Some keys are never sent and stay `unknown`: those whose issuer is not clear, as above, AWS keys without a clear other half in the same file and commit, temporary `ASIA` keys, Slack webhooks and app tokens, Stripe publishable keys, Anthropic admin and OAuth tokens, OpenAI admin keys, and `sk-` keys not recognisably issued by OpenAI. Providers outside this table have no check.
 
 An old key that still works is reported as an **Unrevoked Key** (**Old Key Still Live**).
 
@@ -138,7 +173,7 @@ Every long line of a detected private key counts as a secret of its own. Private
 
 Also by design:
 
-- The Deterministic Check sends each key to its provider. That is how it works, and Leak Guard does not cover it.
+- If you agree to the Deterministic Check, it sends each key to the company that issued it. That is how it works, and Leak Guard does not cover it.
 - Old values sit in your vault until you replace them. The local vault is a plain-text `.env` file, added to `.gitignore`.
 - Use `--no-llm` to send no code to any model, even if LLM settings are present.
 
@@ -148,6 +183,8 @@ Also by design:
 ashline ui .                 # http://127.0.0.1:4319
 ashline ui . --port 5000 --no-open
 ```
+
+**Opening the UI and clicking Apply Fix send no key to a provider.** A line beside **Check Keys** always says how many keys it sends and where, for example "Check Keys sends 1 key over HTTPS to api.github.com". The first click sends nothing: it opens a pop-up that you have to agree to. The page asks again after a reload, or if an address is added.
 
 The UI runs the same engine as the CLI: findings and redacted diffs, the Deterministic Check (**Check Keys**), and the receipt with a preview of the PR comment. It scans when it opens and shows the fix right away. Nothing is written until you click **Apply Fix**. With the 1Password or AWS vault, you click **Preview Fix** first.
 

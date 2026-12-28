@@ -21,7 +21,7 @@ async function api(path, body) {
 /* ---------- state ---------- */
 let D = null;            // GET /api/state
 let R = null;            // GET /api/receipt
-const S = { view: 1, sel: 0, vault: null, busy: null, error: null, copied: null };
+const S = { view: 1, sel: 0, vault: null, busy: null, error: null, copied: null, agreed: [] };
 const VAULT_KEPT = "Ashline does not rewrite .env because it is the local vault. Replace the value there after you rotate the key.";
 const vaultName = id => D.vaults.find(v => v.id === id).label;
 const isPending = () => !!D.preview && !D.preview.applied;
@@ -94,6 +94,13 @@ const providerName = id => PROVIDERS[id] || cap(id);
 /* "Leaked GitHub key", but "Leaked private key" and "Leaked key". */
 const keyName = id => ({ private: "private key", generic: "key" })[id] || `${providerName(id)} key`;
 const answer = code => code ? `HTTP ${code}` : "No Answer";
+/* Why Ashline sends a key to nobody. */
+const SKIPPED = {
+  no_check: "Ashline has no check for this provider",
+  aws_pair: "Ashline needs both halves of the AWS key to check it",
+  kind: "Ashline cannot check this kind of key",
+  issuer: "Ashline did not send this key, because it cannot tell who issued it",
+};
 function statusOf(f) {
   if (f.old_key_status === "live") return ["fail", "Old Key Still Live"];
   if (f.old_key_status === "revoked") {
@@ -102,7 +109,7 @@ function statusOf(f) {
     return ["pass", "Old Key Revoked"];
   }
   if (f.old_key_status === "unknown") return ["wait", `Not Proven Revoked (${answer(f.old_http_code)})`];
-  if (D.checked_at) return ["wait", "Could Not Be Checked"];
+  if (D.checked_at) return ["wait", f.check_skipped === "issuer" ? "Not Checked: Can't Tell Who Issued This Key" : "Could Not Be Checked"];
   if (f.encoded_in_file) return ["wait", "Fix by Hand"];
   if (f.replaced) return ["wait", "Replaced, Not Checked Yet"];
   return f.in_working_tree ? ["wait", "Still in the Code"] : ["wait", "Only in Git History"];
@@ -136,7 +143,7 @@ function renderSide() {
     step(stored ? "pass" : "todo", stored ? "Old Value Stored in Vault" : f.env_var ? "Old Value Goes to the Vault" : "Old Value Is Not in the Vault", `<p>${f.env_var ? `${esc(vaultName(stored ? D.vault : S.vault))}, as ${esc(f.env_var)}` : f.encoded_in_file ? "Ashline only stores keys that it replaces" : "It is no longer in the code, so nothing needs it"}</p>`),
     step(old === "revoked" ? "pass" : old === "live" ? "fail" : old ? "wait" : "todo",
       old === "revoked" ? "Old Key Revoked" : old === "live" ? '<span class="fail">Old Key Still Live</span>' : old ? "Not Proven Revoked" : "Revoke the Old Key",
-      `<p>${old ? `Provider answered ${answer(f.old_http_code)}` : f.can_check ? "Then click Check Keys" : "Ashline has no check for this provider"}</p>${consoleLink(f)}`),
+      `<p>${old ? `Provider answered ${answer(f.old_http_code)}` : f.check_skipped ? SKIPPED[f.check_skipped] : "Then click Check Keys if you want proof"}</p>${consoleLink(f)}`),
     step(fresh === "live" ? "pass" : fresh === "revoked" ? "fail" : "todo",
       fresh === "live" ? "New Key Works" : fresh === "revoked" ? "New Key Rejected" : "Put the New Key in the Vault",
       `<p>${fresh && fresh !== "unknown" ? `Provider answered ${answer(f.new_http_code)}` : f.env_var ? `Replace the old value of ${esc(f.env_var)}` : "Ashline does not know its entry, so it cannot check the new key"}</p>`)
@@ -151,7 +158,7 @@ function renderSide() {
 const B = html => `<b>${html}</b>`;
 function situation(f) {
   const p = D.preview, file = p && p.files.find(x => x.handles.includes(f.handle)), where = `<span class="mono">${esc(f.file_path)}</span>`;
-  const vault = v => v === "local" ? ".env" : esc(vaultName(v)), on = f.console_url ? ` on ${esc(providerName(f.provider))}` : " with its provider";
+  const vault = v => v === "local" ? ".env" : esc(vaultName(v)), on = f.console_url ? ` on ${esc(providerName(f.provider))}` : " with the company that issued it";
   const found = `Ashline already scanned your commits and found this key in ${where}, line ${f.line}.`;
   if (f.in_working_tree) {
     if (keptInEnv(f)) return D.vault_file_tracked
@@ -172,7 +179,7 @@ function situation(f) {
   if (f.old_key_status === "revoked") return ["pass", "The Old Key Is Revoked", f.new_key_status === "live" ? "The new key works, so this one is done."
     : f.new_key_status === "revoked" ? `The new key in ${vault(D.vault)} was rejected. Replace ${esc(f.env_var)} there, then click Check Keys.`
     : f.env_var ? `If your program still needs a key, put a new one in ${vault(D.vault)} as ${esc(f.env_var)}.` : "Nothing in the current code uses it."];
-  const next = f.can_check ? `Revoke it${on}, then come back and click Check Keys.` : `Ashline has no check for this provider. Revoke it${on}.`;
+  const next = f.check_skipped ? `${SKIPPED[f.check_skipped]}. Revoke it${on}.` : `Revoke it${on}, then come back and click Check Keys.`;
   if (f.old_key_status === "live") return ["fail", "The Old Key Still Works", `Changing the code does not revoke a key. ${next}`];
   if (f.old_key_status === "unknown") return ["wait", "The Old Key Is Not Proven Revoked", `${unknownWhy(f)}. ${next}`];
   if (f.env_var) return ["wait", "The Key Is Out of Your Code. It May Still Work.", `The old value was stored in ${vault(D.vault)} as ${esc(f.env_var)}. ${next}`];
@@ -253,14 +260,14 @@ function renderChecks() {
     : live ? `${plural(live, "Old Key")} Still ${live === 1 ? "Works" : "Work"}` : unproven ? `${plural(unproven, "Old Key")} Not Proven Revoked` : "All Old Keys Are Revoked";
   const alive = D.findings.filter(f => f.old_key_status === "live"), names = [...new Set((live ? alive : D.findings).map(f => providerName(f.provider)))];
   const one = names.length === 1 && (alive[0] || D.findings[0]).console_url ? names[0] : "";
-  const next = !checked ? "Check Keys asks each provider if its key still works. The requests are read-only, and each key goes only to its own provider."
+  const next = !checked ? sendsTo().length ? "This check is optional. Ashline shows where they would go and asks you before it sends any." : "Ashline cannot check any of these keys, so it sends none. Revoke each one yourself."
     : live ? `Revoke ${live === 1 ? "it" : "them"}${one ? ` on ${esc(one)}` : " with the provider"}, then click Check Keys again.`
     : unproven ? "The Result column says why. Revoke each key, then click Check Keys again."
     : D.summary.in_working_tree ? "They no longer work, but they are still in your code. Go to Findings to take them out."
     : `${one ? esc(one) : "The providers"} no longer ${one ? "accepts" : "accept"} ${D.findings.length === 1 ? "the old key" : "the old keys"}. Commit your fix and .ashline/receipt.json for the PR Gate.`;
   const rows = D.findings.map(f => {
     const [k, t] = checked ? statusOf(f) : ["todo", "Not Checked"], bad = f.old_key_status === "live";
-    const why = !f.can_check ? "No built-in check for this provider" : checked && !f.old_key_status ? "Needs both halves of the AWS key"
+    const why = f.check_skipped ? SKIPPED[f.check_skipped]
       : f.old_key_status === "unknown" ? unknownWhy(f) : bad ? "Revoke it, then check again" : "";
     return `<tr><td data-label="Leaked Key"><span class="top"><b class="mono b500">${esc(nameOf(f))}</b><span class="mono t3">${esc(f.handle)}</span></span><span class="sub">${esc(providerName(f.provider))}</span></td>
       <td data-label="Old Key" class="${bad ? "bad" : ""}">${cell(f.old_key_status, f.old_http_code, "Not Checked")}</td><td data-label="New Key">${newCell(f)}</td>
@@ -279,7 +286,7 @@ function renderChecks() {
     <div class="cols">
       <div class="box t-box"><div class="b-h"><h2>Results</h2><button class="q" id="keyBtn" popovertarget="key" aria-label="What the Results Mean">?</button></div><table id="checks"><colgroup><col id="w1"><col id="w2"><col id="w3"><col id="w4"><col></colgroup>
         <thead><tr><th scope="col">Leaked Key</th><th scope="col">Old Key</th><th scope="col">New Key</th><th scope="col">Result</th><th scope="col">Where to Revoke It</th></tr></thead><tbody>${rows}</tbody></table></div>
-      <div class="box"><div class="b-h"><h2>Requests Made</h2><span class="t3">Read-only, sent from this computer. Each key goes only to its own provider</span></div><div class="log" tabindex="0" aria-label="Requests Made">${log || '<p class="none">No requests yet.</p>'}</div></div>
+      <div class="box"><div class="b-h"><h2>Requests Made</h2><span class="t3">Every request that sent a key, and where it went. Read-only, over HTTPS</span></div><div class="log" tabindex="0" aria-label="Requests Made">${log || '<p class="none">No requests yet.</p>'}</div></div>
     </div>`;
 }
 
@@ -325,6 +332,23 @@ function renderReceipt() {
       </div></div>`;
 }
 
+/* ---------- what leaves this computer ---------- */
+/* Agreeing covers the hosts that were shown. If one is added, the user is asked again. */
+const sendsTo = () => D.findings.length ? D.check_plan.hosts : [];
+const agreed = () => sendsTo().every(h => S.agreed.includes(h));
+const boldHosts = text => sendsTo().reduce((t, h) => t.replace(h, `<b class="mono">${h}</b>`), esc(text));
+function askToSend() {
+  const p = D.check_plan, one = p.count === 1, names = [...new Set(D.findings.filter(f => !f.check_skipped).map(f => providerName(f.provider)))];
+  const last = names.pop();
+  $("#askTitle").textContent = `Send ${plural(p.count, "Key")} to ${names.length ? names.join(", ") + " and " : ""}${last}?`;
+  $("#askSends").innerHTML = boldHosts(p.summary);
+  $("#askNotes").innerHTML = [...p.details, "This check is optional. Everything else works without it. Nothing is sent until you click Send and Check."].map(n => `<li>${esc(n)}</li>`).join("");
+  $("#askAgree").textContent = `I understand ${one ? "this key" : "these keys"} will leave my computer`;
+  $("#agree").checked = false; $("#askSend").disabled = true;
+  $("#ask").showModal();
+  $("#agree").focus();
+}
+
 /* ---------- shell ---------- */
 function renderShell() {
   $("#repo").innerHTML = `<b>${esc(D.repo)}</b><i>·</i>commit ${esc(D.commit)}`;
@@ -361,6 +385,8 @@ function renderShell() {
   $("#fix").title = pending ? "Rewrite the files, store the old values in the vault and sign a receipt." : "Show the change. Nothing is written until you apply it.";
   $("#cancel").hidden = !pending || D.preview.auto; $("#cancel").disabled = !!S.busy;
   face("#runCheck", "check", "Check Keys", "Checking…", I.play, !D.findings.length);
+  $("#sends").hidden = !D.findings.length;
+  $("#sends").innerHTML = boldHosts(D.check_plan.short.replace(/^Sends/, "Check Keys sends"));
   // The next step stands out.
   $("#fix").classList.toggle("main", fixable());
   const allRevoked = D.findings.every(f => f.old_key_status === "revoked");
@@ -425,8 +451,9 @@ async function autoPreview() {
 }
 const runCheck = () => {
   if (S.busy || !D.findings.length) return;
+  if (!agreed()) { askToSend(); return; }
   S.view = 2;
-  run("check", () => api("/api/check", { vault: S.vault }), "Check done");
+  run("check", () => api("/api/check", { vault: S.vault, agreed_hosts: S.agreed }), "Check done");
 };
 const apply = async () => {
   await run("apply", () => {
@@ -642,6 +669,14 @@ $("#key").addEventListener("toggle", e => {
   box.style.top = Math.max(12, Math.min(at.bottom + 8, innerHeight - box.offsetHeight - 12)) + "px";
 });
 $("#runCheck").addEventListener("click", runCheck);
+$("#agree").addEventListener("change", e => { $("#askSend").disabled = !e.target.checked; });
+for (const id of ["#askClose", "#askCancel"]) $(id).addEventListener("click", () => $("#ask").close());
+$("#askSend").addEventListener("click", () => {
+  if (!$("#agree").checked) return;
+  S.agreed = [...sendsTo()];
+  $("#ask").close();
+  runCheck();
+});
 $("#rescan").addEventListener("click", rescan);
 $("#t3Close").addEventListener("click", () => $("#t3").close());
 $("#t3Send").addEventListener("click", sendT3);
@@ -666,7 +701,7 @@ $(".tabs").addEventListener("keydown", e => {
   if (d) { e.preventDefault(); go((S.view - 1 + d + 3) % 3 + 1); $("#tab" + S.view).focus(); }
 });
 document.addEventListener("keydown", e => {
-  if (!D || $("#t3").open || e.metaKey || e.ctrlKey || e.altKey || e.target.closest("input,select,textarea")) return;
+  if (!D || $("#t3").open || $("#ask").open || e.metaKey || e.ctrlKey || e.altKey || e.target.closest("input,select,textarea")) return;
   const map = { 1: () => go(1), 2: () => go(2), 3: () => go(3), j: () => pick(S.sel + 1), k: () => pick(S.sel - 1),
     v: () => menus.vault.open(), s: runPreview, c: runCheck };
   const action = map[e.key.toLowerCase()];

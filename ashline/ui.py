@@ -30,10 +30,10 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 
 from ashline import __version__, t3
-from ashline.consoles import get_console_url
 from ashline.diff import current_rows, redacted_rows
 from ashline.engine import (
     VAULT_NAMES,
+    CheckPlan,
     Scan,
     Sweep,
     SweepError,
@@ -52,7 +52,7 @@ from ashline.receipt import evaluate_receipt, public_view, render_report
 from ashline.rewriter import read_source, redact_snippet
 from ashline.scanner import Finding, env_var_for
 from ashline.vaults.local import LocalVault, VaultFileError
-from ashline.verifiers import VerifyResult, get_verifier
+from ashline.verifiers import VerifyResult
 from ashline.wire import LeakGuard
 
 HOST = "127.0.0.1"
@@ -218,7 +218,9 @@ class Session:
                 return vault
         return None
 
-    def _finding(self, f: Finding, env_vars: dict[str, str | None]) -> dict[str, Any]:
+    def _finding(
+        self, f: Finding, env_vars: dict[str, str | None], plan: CheckPlan
+    ) -> dict[str, Any]:
         result = self.results.get(f.handle)
         return {
             **f.to_public_dict(),
@@ -229,8 +231,9 @@ class Session:
             "encoded_in_file": f.handle in self.scan.encoded,
             "in_vault_file": f.file_path == str(self.scan.root / ".env"),
             "replaced": f.handle in self.replaced,
-            "console_url": get_console_url(f.provider),
-            "can_check": get_verifier(f.provider) is not None,
+            "console_url": plan.console_url(f),
+            # Why the key is never sent to anyone, or None if a check would send it.
+            "check_skipped": plan.skipped.get(f.handle),
             "old_key_status": result.old_key_status if result else None,
             "old_http_code": result.old_http_code if result else None,
             "new_key_status": result.new_key_status if result else None,
@@ -241,6 +244,7 @@ class Session:
     def state(self) -> dict[str, Any]:
         env_vars = self._env_vars()
         receipt = self.receipt()
+        plan = CheckPlan(self.scan)
         return {
             "version": __version__,
             "repo": get_repo_name(str(self.scan.root)),
@@ -248,7 +252,7 @@ class Session:
             "root": str(self.scan.root),
             "scanned_at": self.scanned_at,
             "checked_at": self.checked_at,
-            "findings": [self._finding(f, env_vars) for f in self.scan.findings],
+            "findings": [self._finding(f, env_vars, plan) for f in self.scan.findings],
             "summary": {
                 "total": len(self.scan.findings),
                 "in_working_tree": len(self.scan.in_tree),
@@ -261,6 +265,14 @@ class Session:
             "t3_installed": t3.installed(),
             "preview": self.plan.view if self.plan else self.applied,
             "check_log": self.check_log,
+            # What a check would send, shown before the user can start one.
+            "check_plan": {
+                "summary": plan.summary(),
+                "short": plan.short(),
+                "details": plan.details(),
+                "hosts": plan.hosts,
+                "count": plan.count,
+            },
             "gate": receipt["gate"],
         }
 
@@ -443,10 +455,18 @@ class Session:
                 )
 
     def check(self, data: dict[str, Any]) -> dict[str, Any]:
-        """Deterministic Check. Updates the receipt once no secret is left to rewrite."""
+        """Deterministic Check. Updates the receipt once no secret is left to rewrite.
+
+        Refused unless the request names every host that a key would go to: that is how the page
+        says that the user saw them and agreed.
+        """
         vault = self._vault_name(data)
         if not self.scan.findings:
             raise ApiError(409, "There are no findings to check.")
+        plan = CheckPlan(self.scan)
+        agreed = data.get("agreed_hosts")
+        if any(host not in (agreed if isinstance(agreed, list) else []) for host in plan.hosts):
+            raise ApiError(409, "No key was sent. Agree to where the keys go, then check again.")
         # A key that was replaced by hand since the scan is no longer in the code.
         self.scan.locate()
         self.replaced -= self.scan.in_tree
@@ -502,7 +522,7 @@ class Session:
         }
         try:
             with provider_client(event_hooks=hooks) as client:
-                results = job.check(client, on_key=on_key)
+                results = job.check(client, plan, on_key=on_key)
         except RuntimeError as exc:
             raise ApiError(502, f"Vault error: {safe_detail(exc)}") from None
 

@@ -13,6 +13,14 @@ _OPENAI_MARKER = "T3BlbkFJ"
 @_register
 class OpenAIVerifier(BaseVerifier):
     provider = "openai"
+    hosts = ("api.openai.com",)
+
+    @classmethod
+    def accepts(cls, key: str) -> bool:
+        # Admin keys are refused here even while live.
+        return key.startswith(_OPENAI_PREFIXES) or (
+            key.startswith("sk-") and _OPENAI_MARKER in key and not key.startswith("sk-admin-")
+        )
 
     @classmethod
     def _check_key(cls, key: str, client: httpx.Client) -> tuple[str, int | None]:
@@ -21,11 +29,7 @@ class OpenAIVerifier(BaseVerifier):
             headers={"Authorization": f"Bearer {key}"},
         )
         status, code = classify(resp)
-        issued_by_openai = key.startswith(_OPENAI_PREFIXES) or _OPENAI_MARKER in key
         # OpenAI also answers 401 for an IP address or organization that is not allowed.
-        dead = error_code(resp) == "invalid_api_key"
-        if status == "revoked" and not (
-            dead and issued_by_openai and not key.startswith("sk-admin-")
-        ):
+        if status == "revoked" and error_code(resp) != "invalid_api_key":
             return ("unknown", code)
         return (status, code)

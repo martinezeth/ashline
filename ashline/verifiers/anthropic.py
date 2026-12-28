@@ -8,12 +8,16 @@ from ashline.verifiers.base import BaseVerifier, _register, classify
 @_register
 class AnthropicVerifier(BaseVerifier):
     provider = "anthropic"
+    hosts = ("api.anthropic.com",)
+
+    @classmethod
+    def accepts(cls, key: str) -> bool:
+        # Admin keys and OAuth tokens are not accepted here even while live.
+        refused = ("sk-ant-admin", "sk-ant-oat", "sk-ant-ort")
+        return key.startswith("sk-ant-") and not key.startswith(refused)
 
     @classmethod
     def _check_key(cls, key: str, client: httpx.Client) -> tuple[str, int | None]:
-        if key.startswith(("sk-ant-admin", "sk-ant-oat", "sk-ant-ort")):
-            # Admin keys and OAuth tokens are not accepted here even while live.
-            return ("unknown", None)
         resp = client.get(
             "https://api.anthropic.com/v1/models",
             headers={

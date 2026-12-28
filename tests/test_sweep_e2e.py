@@ -63,7 +63,9 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def _sweep(repo: Path, *args: str) -> Result:
-    result = runner.invoke(app, ["sweep", str(repo), "--yes", *args])
+    # --yes alone sends no key, so a test that wants a check has to agree to it.
+    agree = [] if "--no-verify" in args else ["--verify"]
+    result = runner.invoke(app, ["sweep", str(repo), "--yes", *agree, *args])
     for secret in (GH, GH2, AKID, AWS_SECRET):
         assert secret not in result.output
     return result
@@ -439,26 +441,19 @@ class TestSweep:
         ]
 
     @pytest.mark.parametrize("url", ["https://github.example.org/acme/demo.git", None])
-    def test_github_refusal_proves_nothing_for_another_server(
-        self, repo: Path, url: str | None
-    ) -> None:
+    def test_token_of_another_server_is_never_sent(self, repo: Path, url: str | None) -> None:
         _git(repo, "remote", *(["set-url", "origin", url] if url else ["remove", "origin"]))
         (repo / "a.py").write_text(f'k = "{GH}"\n')
         _commit(repo)
-        assert _sweep(repo, "--no-verify").exit_code == 0
-        env = repo / ".env"
-        env.write_text(env.read_text().replace(GH, GH2))
         with respx.mock:
-            respx.get(GITHUB_API).mock(return_value=httpx.Response(401))
             result = _sweep(repo, "--no-llm")
+            assert respx.calls.call_count == 0
         assert result.exit_code == 0 and "Not proven revoked: SEC-001" in result.output
+        assert "SEC-001: not sent, Ashline cannot tell who issued this key" in result.output
+        assert "github.com/settings" not in result.output
         finding = _receipt(repo)["findings"][0]
-        assert (finding["old_key_status"], finding["old_http_code"]) == ("unknown", 401)
-        assert (finding["new_key_status"], finding["new_http_code"]) == ("unknown", 401)
+        assert (finding["old_key_status"], finding["old_http_code"]) == ("unknown", None)
         assert finding["agent_claim_verified"] is False
-        with respx.mock:
-            respx.get(GITHUB_API).mock(return_value=httpx.Response(200))
-            assert _sweep(repo, "--no-llm").exit_code == 1
 
     def test_unrelated_secret_next_to_a_dead_aws_key(self, repo: Path) -> None:
         (repo / "a.py").write_text(f'key = "{AKID}"\nother_secret = "{AWS_SECRET}"\n')

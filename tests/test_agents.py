@@ -48,7 +48,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 @pytest.fixture
 def leaky(repo: Path) -> Path:
     (repo / "a.py").write_text(f'x = 1\nk = "{GH}"\n')
-    (repo / "b.json").write_text(f'{{"k": "{STRIPE}"}}\n')
+    (repo / "b.json").write_text(f'{{"stripe": "{STRIPE}"}}\n')
     _git(repo, "add", "-A")
     _git(repo, "commit", "-m", "x")
     return repo
@@ -111,7 +111,7 @@ class TestSweepJson:
     def test_result(self, leaky: Path) -> None:
         respx.get(GITHUB_API).mock(return_value=httpx.Response(200))
         respx.get("https://api.stripe.com/v1/balance").mock(return_value=httpx.Response(500))
-        result = _run("sweep", str(leaky), "--json")
+        result = _run("sweep", str(leaky), "--json", "--verify")
         data = json.loads(result.stdout)
         assert result.exit_code == 1 and data["dry_run"] is False
         github, stripe = data["findings"]
@@ -125,7 +125,7 @@ class TestSweepJson:
 
         # Once the keys are revoked, the same command checks them again.
         respx.get(GITHUB_API).mock(return_value=httpx.Response(401))
-        again = json.loads(_run("sweep", str(leaky), "--json").stdout)["findings"][0]
+        again = json.loads(_run("sweep", str(leaky), "--json", "--verify").stdout)["findings"][0]
         assert again["location"] == "git_history" and again["old_key_status"] == "revoked"
         assert again["env_var"] == "GITHUB_TOKEN" and again["verified"] is True
 
@@ -149,6 +149,81 @@ class TestSweepJson:
     def test_output_goes_back_to_stdout_afterwards(self, leaky: Path) -> None:
         _run("sweep", str(leaky), "--json", "--vault", "nope")
         assert "SEC-001" in _run("scan", str(leaky)).stdout
+
+
+@needs_gitleaks
+class TestAgreement:
+    """No key leaves the computer before the user has seen where it goes and agreed."""
+
+    @pytest.mark.parametrize(
+        "args", [[], ["--yes"], ["--json"], ["--no-verify"], ["--dry-run", "--verify"]]
+    )
+    @respx.mock
+    def test_nothing_is_sent_without_it(self, leaky: Path, args: list[str]) -> None:
+        result = _run("sweep", str(leaky), *args)
+        assert result.exit_code == 0, result.output
+        assert respx.calls.call_count == 0
+        if "--dry-run" not in args:
+            text = result.stderr if "--json" in args else result.stdout
+            assert "No key was sent to a provider" in text
+            assert "Nothing left this computer" in text
+        if args == ["--json"]:
+            data = json.loads(result.stdout)
+            assert data["check"] == {
+                "ran": False, "keys": 2, "sends_to": ["api.github.com", "api.stripe.com"],
+            }
+
+    @pytest.mark.parametrize("answer", ["", "\n", "n\n", "y\n"])
+    @respx.mock
+    def test_question(
+        self, leaky: Path, monkeypatch: pytest.MonkeyPatch, answer: str
+    ) -> None:
+        monkeypatch.setattr("ashline.cli._can_ask", lambda: True)
+        respx.get(GITHUB_API).mock(return_value=httpx.Response(401))
+        respx.get("https://api.stripe.com/v1/balance").mock(return_value=httpx.Response(500))
+        result = runner.invoke(app, ["sweep", str(leaky)], input=answer)
+        asked = result.output.index("Send the keys to these addresses?")
+        for told in ("api.github.com", "api.stripe.com", "never to an Ashline server",
+                     "--no-verify skips this check"):
+            assert told in result.output[:asked]
+        assert respx.calls.call_count == (2 if answer == "y\n" else 0)
+        assert ("No key was sent to a provider" in result.output) is (answer != "y\n")
+        assert (leaky / ".ashline" / "receipt.json").is_file()
+
+    @respx.mock
+    def test_addresses_are_shown_before_a_check_agreed_in_advance(self, leaky: Path) -> None:
+        shown: list[str] = []
+        monitor = respx.get(GITHUB_API).mock(return_value=httpx.Response(401))
+        respx.get("https://api.stripe.com/v1/balance").mock(return_value=httpx.Response(500))
+        result = _run("sweep", str(leaky), "--yes", "--verify")
+        shown += [line for line in result.output.splitlines() if "api.github.com" in line]
+        assert monitor.called and "Sends 2 keys over HTTPS to api.github.com" in shown[0]
+        assert result.output.index(shown[0]) < result.output.index("old_key=")
+
+    def test_vault_or_model_is_never_called_offline(
+        self, leaky: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("ASHLINE_MODEL", "m")
+        with respx.mock:
+            respx.post("http://localhost:1/v1/chat/completions").mock(
+                return_value=httpx.Response(500)
+            )
+            result = _run(
+                "sweep", str(leaky), "--no-verify", "--base-url", "http://localhost:1/v1"
+            )
+        assert "No key was sent to a provider" in result.output
+        assert "Nothing left this computer" not in result.output
+
+    def test_help_and_guide_say_it(self) -> None:
+        shown = runner.invoke(app, ["sweep", "--help"], env={"COLUMNS": "400", "NO_COLOR": "1"})
+        text = " ".join(re.sub(r"\x1b\[[0-9;]*m", "", shown.output).split())
+        for told in ("over HTTPS", "api.github.com", "never to an Ashline server",
+                     "--no-verify sends no key"):
+            assert told in text
+        guide = " ".join(runner.invoke(app, ["agent"]).stdout.split())
+        for told in ("over HTTPS", "never to an Ashline server", "Only if they say yes",
+                     "--verify unless the user agreed"):
+            assert told in guide
 
 
 def test_guide_names_only_commands_that_exist() -> None:

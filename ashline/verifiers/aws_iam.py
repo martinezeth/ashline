@@ -107,13 +107,16 @@ def _ask(
 @_register
 class AWSIAMVerifier(BaseVerifier):
     provider = "aws"
+    hosts = (_HOST, *_OTHER_HOSTS)
+
+    @classmethod
+    def accepts(cls, key: str) -> bool:
+        # Without its session token a live temporary key (ASIA) looks like a dead one.
+        return key.startswith("AKIA") and ":" in key
 
     @classmethod
     def _check_key(cls, key: str, client: httpx.Client) -> tuple[str, int | None]:
         access_key, secret_key = _parse_aws_key(key)
-        if access_key.startswith("ASIA"):
-            # Without its session token a live temporary key also gets InvalidClientTokenId.
-            return ("unknown", None)
         answer = _ask(access_key, secret_key, client, _HOST, _REGION)
         if answer[0] != "revoked":
             return answer

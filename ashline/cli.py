@@ -16,7 +16,7 @@ from rich.table import Table
 from ashline import __version__
 
 if TYPE_CHECKING:
-    from ashline.engine import Sweep
+    from ashline.engine import CheckPlan, Sweep
     from ashline.scanner import Finding
     from ashline.verifiers import VerifyResult
 
@@ -130,8 +130,19 @@ def sweep(
     private_key: Optional[str] = typer.Option(
         None, "--private-key", help="Path to Ed25519 private key PEM"
     ),
-    no_verify: bool = typer.Option(False, "--no-verify", help="Skip the Deterministic Check"),
-    yes: bool = typer.Option(False, "--yes", "-y", help="Skip interactive prompts"),
+    check: Optional[bool] = typer.Option(
+        None,
+        "--verify/--no-verify",
+        show_default=False,
+        help=(
+            "--verify agrees to send each old key over HTTPS to the API of the company that "
+            "issued it, such as api.github.com, to test if it still works. --no-verify sends no "
+            "key. With neither, sweep asks first, and sends no key if it cannot ask"
+        ),
+    ),
+    yes: bool = typer.Option(
+        False, "--yes", "-y", help="Never pause or ask. Sends no key unless --verify is given too"
+    ),
     dry_run: bool = typer.Option(
         False, "--dry-run", help="Show the changes with the secrets hidden, and write nothing"
     ),
@@ -139,10 +150,15 @@ def sweep(
         False, "--json", help="Print redacted JSON on stdout, messages on stderr, and never pause"
     ),
 ) -> None:
-    """Rewrite leaked secrets, store them in a vault, check the old keys, sign a receipt."""
+    """Rewrite leaked secrets, store them in a vault, check the old keys, sign a receipt.
+
+    The check is optional. It sends each old key over HTTPS straight to the API of the company
+    that issued it, never to an Ashline server, and only after you agree. With --no-verify, the
+    local vault and no model, nothing leaves this computer.
+    """
     options = _SweepOptions(
         path=path, vault=vault, model=model, provider=provider, base_url=base_url, no_llm=no_llm,
-        key_id=key_id, private_key=private_key, no_verify=no_verify, pause=not (yes or as_json),
+        key_id=key_id, private_key=private_key, check=check, pause=not (yes or as_json),
         dry_run=dry_run,
     )
     if not as_json:
@@ -167,7 +183,8 @@ class _SweepOptions(NamedTuple):
     no_llm: bool
     key_id: str
     private_key: str | None
-    no_verify: bool
+    # True and False are answers given in advance. None means that the user must be asked.
+    check: bool | None
     pause: bool
     dry_run: bool
 
@@ -181,9 +198,11 @@ def _sweep_json(
     original_places: dict[str, str],
     results: dict[str, VerifyResult],
     warnings: list[str],
+    plan: CheckPlan,
+    ran: bool,
 ) -> dict[str, Any]:
     """What a program needs to know about a sweep. Holds no secret."""
-    from ashline.consoles import get_console_url
+    from ashline.engine import SKIP_REASONS
 
     findings: list[dict[str, Any]] = []
     for f in job.findings:
@@ -195,7 +214,8 @@ def _sweep_json(
                 "location": original_places[f.handle],
                 "env_var": job.env_vars.get(f.handle),
                 "rewritten": f.handle in job.rewritten,
-                "revoke_url": get_console_url(f.provider),
+                "revoke_url": plan.console_url(f),
+                "check_skipped": SKIP_REASONS.get(plan.skipped.get(f.handle, "")),
                 "old_key_status": result.old_key_status if result else "unknown",
                 "old_http_code": result.old_http_code if result else None,
                 "new_key_status": result.new_key_status if result else "unknown",
@@ -206,6 +226,7 @@ def _sweep_json(
     return {
         "count": len(findings),
         "vault": job.vault.name,
+        "check": {"ran": ran, "keys": plan.count, "sends_to": plan.hosts},
         "findings": findings,
         "warnings": [w.replace(str(job.scan.root) + os.sep, "") for w in warnings],
     }
@@ -234,16 +255,17 @@ def _show_plan(job: Sweep, rewrites: dict[str, str]) -> list[dict[str, Any]]:
 def _sweep(options: _SweepOptions, data: dict[str, Any]) -> None:
     """Run a sweep. data is filled with the JSON result."""
     path, vault, model, provider, base_url = options[:5]
-    no_llm, key_id, private_key, no_verify = options[5:9]
+    no_llm, key_id, private_key, check = options[5:9]
 
     def _fail(message: str, code: int) -> NoReturn:
         data.clear()
         data["error"] = message
         _fail_with(message, code)
 
-    from ashline.consoles import get_console_url
     from ashline.engine import (
+        SKIP_REASONS,
         VAULT_NAMES,
+        CheckPlan,
         Scan,
         Sweep,
         get_vault,
@@ -286,7 +308,7 @@ def _sweep(options: _SweepOptions, data: dict[str, Any]) -> None:
         _fail(str(exc) if known else f"Vault error: {type(exc).__name__}", code=2)
     try:
         job.preflight()
-        if not no_verify and not options.dry_run:
+        if check is not False and not options.dry_run:
             # Bad proxy settings must show up now, not after the code is rewritten.
             provider_client().close()
     except Exception as exc:
@@ -298,6 +320,7 @@ def _sweep(options: _SweepOptions, data: dict[str, Any]) -> None:
         if f.handle not in job.in_tree | scanned.encoded:
             console.print(f"  {f.handle}: only in git history, no file to rewrite")
 
+    plan = CheckPlan(scanned)
     use_llm = not no_llm and llm_requested(provider, model, base_url)
     if use_llm and job.rewritable:
         try:
@@ -334,7 +357,12 @@ def _sweep(options: _SweepOptions, data: dict[str, Any]) -> None:
         typer.echo(f"Warning: {warning}", err=True)
     if options.dry_run:
         files = _show_plan(job, rewrites)
-        data.update(_sweep_json(job, places, {}, warnings), dry_run=True, files=files, receipt=None)
+        data.update(
+            _sweep_json(job, places, {}, warnings, plan, ran=False),
+            dry_run=True,
+            files=files,
+            receipt=None,
+        )
         console.print("\n[green]Preview only. Nothing was changed.[/green]")
         return
 
@@ -357,11 +385,11 @@ def _sweep(options: _SweepOptions, data: dict[str, Any]) -> None:
     console.print("\n[bold]Rotation instructions:[/bold]")
     for f in findings:
         where = f"  {f.handle} ({escape(f.provider)})"
-        url = get_console_url(f.provider)
+        url = plan.console_url(f)
         if url:
             console.print(f"{where}: Revoke at {url}")
         else:
-            console.print(f"{where}: Revoke the old key in your provider console")
+            console.print(f"{where}: Revoke the old key with the company that issued it")
         if f.handle in stored:
             console.print(
                 f"    Old value stored as {job.env_vars[f.handle]} in {job.vault.name}; "
@@ -369,28 +397,37 @@ def _sweep(options: _SweepOptions, data: dict[str, Any]) -> None:
             )
     console.print(f"[dim]  {HISTORY_NOTE}[/dim]")
 
-    if not no_verify and options.pause and sys.stdin.isatty():
-        console.print("\n[bold]Press Enter after rotating your keys to verify...[/bold]")
-        input()
-
     results: dict[str, VerifyResult] = {}
     check_failed = False
-    if not no_verify:
-        console.print("\n[bold]Deterministic Check:[/bold]")
+    ran = check is not False and _agreed(plan, options)
+    if ran:
         http_client = provider_client()
         try:
-            results = job.check(http_client, on_result=_print_check)
+            results = job.check(http_client, plan, on_result=_print_check)
         except RuntimeError as exc:
             # The code is already rewritten, so a receipt without any verdict is still written.
             check_failed = True
             console.print(f"[red]The check stopped:[/red] {escape(safe_detail(exc))}")
         finally:
             http_client.close()
+    else:
+        console.print("\n[bold]Not checked. No key was sent to a provider.[/bold]")
+        if vault == "local" and not use_llm:
+            console.print("  Nothing left this computer.")
+    if check is not False:
+        for f in findings:
+            if reason := plan.skipped.get(f.handle):
+                console.print(
+                    f"  {f.handle}: not sent, {SKIP_REASONS[reason]}. Revoke it yourself.",
+                    soft_wrap=True,
+                )
 
     job.write_receipt(results, pk_pem, key_id)
     out_dir = scanned.root / ".ashline"
     data.update(
-        _sweep_json(job, places, results, warnings), dry_run=False, receipt=".ashline/receipt.json"
+        _sweep_json(job, places, results, warnings, plan, ran=ran),
+        dry_run=False,
+        receipt=".ashline/receipt.json",
     )
     console.print(f"\n[green]Receipt written to {escape(str(out_dir / 'receipt.json'))}[/green]")
     console.print(f"[green]Markdown written to {escape(str(out_dir / 'receipt.md'))}[/green]")
@@ -410,15 +447,35 @@ def _sweep(options: _SweepOptions, data: dict[str, Any]) -> None:
         raise typer.Exit(2)
 
 
-def _print_check(finding: Finding, result: VerifyResult | None) -> None:
+def _agreed(plan: CheckPlan, options: _SweepOptions) -> bool:
+    """Say what a check would send and where. True if the user agreed to it."""
+    console.print("\n[bold]Deterministic Check (optional):[/bold]")
+    console.print(f"  {plan.summary()}", soft_wrap=True)
+    for note in plan.details():
+        console.print(f"  {note}", soft_wrap=True)
+    if not plan.hosts:
+        return False
+    console.print("  --no-verify skips this check, so no key is sent.")
+    if not (options.pause and _can_ask()):
+        if options.check is None:
+            console.print("[yellow]  Not sent: nobody agreed. Add --verify to agree.[/yellow]")
+        return options.check is True
+    if options.check:
+        console.print("\n[bold]Press Enter after rotating your keys to verify...[/bold]")
+        input()
+        return True
+    console.print("\n[bold]Revoke the old keys first, then answer.[/bold]")
+    try:
+        return typer.confirm("Send the keys to these addresses?", default=False)
+    except typer.Abort:
+        # Ctrl+C or no answer is a no. The code is already fixed, so the receipt still follows.
+        console.print()
+        return False
+
+
+def _print_check(finding: Finding, result: VerifyResult) -> None:
     from ashline.receipt import UNKNOWN_NOTE
 
-    if result is None:
-        console.print(
-            f"  {finding.handle}: old_key=[yellow]unknown[/yellow] "
-            "(needs both the AWS access key ID and secret)"
-        )
-        return
     status = result.old_key_status
     color = {"revoked": "green", "live": "red"}.get(status, "yellow")
     note = " Old Key Still Live" if status == "live" else ""
@@ -580,6 +637,10 @@ def agent() -> None:
     from ashline.agent import GUIDE
 
     typer.echo(GUIDE, nl=False)
+
+
+def _can_ask() -> bool:
+    return sys.stdin.isatty()
 
 
 def _in_terminal() -> bool:
