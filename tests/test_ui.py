@@ -238,7 +238,7 @@ class TestPage:
     def test_page(self, server: UIServer) -> None:
         page = request(server, "GET", "/").text
         assert f'<meta name="ashline-token" content="{server.session.token}">' in page
-        assert page.count("M0 8h6v2H0zM7 4h8v6H7zM16 8h2v2h-2zM0 13h18v2H0z") == 2
+        assert page.count("M0 8h6v2H0zM7 4h8v6H7zM16 8h2v2h-2zM0 11h18v2H0z") == 2
         assert "http" not in page.replace("http://www.w3.org/2000/svg", "").replace(
             "http://localhost:11434/v1", ""
         )

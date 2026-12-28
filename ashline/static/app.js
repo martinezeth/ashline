@@ -331,7 +331,7 @@ function renderReceipt() {
       <div class="pr-b">
         <div class="box ck-box"><div class="ck-h">${I[k](22)}<div><h2>PR Gate: ${k === "pass" ? "PASS" : "BLOCKED"}</h2><p>${k === "pass" ? "Every old key in this receipt is revoked." : plural(R.errors.length, "reason") + " below."}</p>${notHead}</div></div>
           ${R.errors.map(e => `<div class="ck">${I.fail()}<span>${esc(e)}</span></div>`).join("")}</div>
-        <div class="box"><div class="cm-h"><span class="av"><svg width="14" height="14" viewBox="0 0 18 18" fill="#ededef" aria-hidden="true"><path d="M0 8h6v2H0zM7 4h8v6H7zM16 8h2v2h-2zM0 13h18v2H0z"/></svg></span><b class="b500">PR Comment</b>${copyBtn("copyMd", "Copy Comment")}</div><div class="md">${markdownHTML(R.comment)}</div></div>
+        <div class="box"><div class="cm-h"><span class="av"><svg width="14" height="14" viewBox="0 0 18 18" fill="#ededef" aria-hidden="true"><path d="M0 8h6v2H0zM7 4h8v6H7zM16 8h2v2h-2zM0 11h18v2H0z"/></svg></span><b class="b500">PR Comment</b>${copyBtn("copyMd", "Copy Comment")}</div><div class="md">${markdownHTML(R.comment)}</div></div>
       </div></div>`;
 }
 
