@@ -15,7 +15,7 @@ Replacing a leaked key in code does not turn the key off. Ashline handles both h
 
 You still revoke the keys yourself, in the provider's console. Ashline tells you where, and whether it worked.
 
-**Status: beta.** Scanning, rewriting, the local vault and signed receipts are tested with the real tools. Everything that talks to an outside service is tested only against mocks so far. See [Testing status](#testing-status).
+**Status: beta.** Scanning, rewriting, the local vault and signed receipts are tested with the real tools. Some of the outside services have been tried with real accounts, others only with made-up replies. See [Testing status](#testing-status).
 
 ## Install
 
@@ -156,7 +156,7 @@ The **Rewriter** picker always starts on **Deterministic (No LLM)**, even when a
 - It listens on `127.0.0.1` only. If port 4319 is busy, a free port is chosen. A port you pass with `--port` is never swapped.
 - It checks the `Host` header against DNS rebinding, and changes need a same-origin request with a token created for that session.
 - Responses never contain a detected secret. Every JSON response goes through Leak Guard before it is sent.
-- Other programs running as you on this computer can still reach it.
+- Other programs and other user accounts on this computer can still reach it while it runs.
 
 ## Optional: Send to T3 Code (beta)
 
@@ -249,7 +249,7 @@ The keypair is `~/.config/ashline/ashline.pem` (private, mode `0600`) and `ashli
 
 ## GitHub Action: PR Gate (beta)
 
-The Action has not run in a real workflow yet, and `@v1` works only once that tag is published.
+The Action has run on real pull requests in a private test repository. `@v1` works only once that tag is published.
 
 Commit `.ashline/receipt.json` with your fix, then add:
 
@@ -273,7 +273,7 @@ jobs:
           fail-on-unverified: "true"
 ```
 
-The PR Gate verifies the receipt and posts the result as a comment. With `fail-on-unverified: "true"`, the default, a bad receipt fails the check. Make the check required to block merging.
+The PR Gate verifies the receipt and posts the result as a comment. A missing or changed receipt fails the check, and so does an old key that is not proven revoked. With `fail-on-unverified: "true"`, the default, a finding that is not fully verified fails it too, for example because the provider rejected the new key. Make the check required to block merging.
 
 - Put the public key's PEM text in a repository variable. With a path inside the repository, a pull request could replace the key and sign its own receipt.
 - The gate does not check that the receipt was made for this pull request. Compare the commit shown in the comment: it should be the one your fix is based on.
@@ -282,7 +282,7 @@ The PR Gate verifies the receipt and posts the result as a comment. With `fail-o
 
 ## Testing status
 
-Most integrations with an outside account or service have not been verified live. "Mocked" means the tests check what Ashline sends and how it handles replies written by hand, so a difference in the real service would not be caught.
+Several integrations with an outside account or service have not been verified live. "Mocked" means the tests check what Ashline sends and how it handles replies written by hand, so a difference in the real service would not be caught.
 
 | Part | Tested with | Live-verified |
 |------|-------------|---------------|
@@ -296,7 +296,7 @@ Most integrations with an outside account or service have not been verified live
 | 1Password vault | Mocked `op` command | No |
 | AWS Secrets Manager vault | Mocked `boto3` client | No |
 | GitHub Action | Real pull requests in a private repository, with a good, an unverified, a changed and a missing receipt. Pull requests from forks have not been tried | Yes |
-| T3 Code handoff | Mocked `t3` and `ssh` commands. Links are checked as text, not opened | No |
+| T3 Code handoff | Mocked `t3` and `ssh` commands, and real sends to a new and an existing thread on the same computer. SSH, worktrees and draft links have not been tried | Partly |
 
 Before you rely on a beta integration, try it with a key or account you can afford to lose.
 
