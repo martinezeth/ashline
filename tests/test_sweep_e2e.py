@@ -1050,6 +1050,33 @@ def test_action_refuses_a_private_key(tmp_path: Path, private: bool) -> None:
     assert (tmp_path / "ashline.pub").exists() is not private
 
 
+@pytest.mark.parametrize(
+    ("setting", "strict"), [("true", True), ("false", False), ("False ", True), ("", True)]
+)
+def test_action_passes_its_setting_to_verify(tmp_path: Path, setting: str, strict: bool) -> None:
+    (tmp_path / "ashline").write_text('#!/bin/sh\necho "called $*"\nexit 1\n')
+    (tmp_path / "ashline").chmod(0o755)
+    done = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", _verify_step()],
+        env={
+            "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}", "PUBKEY": "k", "RECEIPT": "a b",
+            "FAIL_ON_UNVERIFIED": setting, "RUNNER_TEMP": str(tmp_path),
+            "GITHUB_OUTPUT": str(tmp_path / "out"),
+        },
+        capture_output=True, text=True,
+    )
+    assert "called verify --receipt a b --pubkey k" in done.stdout, done.stderr
+    assert ("--fail-on-unverified" in done.stdout) is strict
+    assert (tmp_path / "out").read_text() == "result=fail\n"
+
+
+def test_action_always_fails_on_a_bad_receipt() -> None:
+    """fail-on-unverified must not let a changed or missing receipt pass."""
+    text = (Path(__file__).parent.parent / "action.yml").read_text()
+    step = text.split("- name: Fail on a bad receipt", 1)[1]
+    assert "if: steps.verify.outputs.result != 'pass'\n" in step
+
+
 @needs_gitleaks
 class TestWritingTheReceipt:
     @pytest.fixture

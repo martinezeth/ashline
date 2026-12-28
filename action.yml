@@ -10,7 +10,7 @@ inputs:
     description: "Ed25519 public key: PEM text (recommended, e.g. a repository variable) or a path"
     required: true
   fail-on-unverified:
-    description: "Fail the check if any finding is not verified"
+    description: "Also fail if an old key is revoked but the finding is not fully verified, for example because the new key was rejected. A missing, changed or unproven receipt always fails."
     required: false
     default: "true"
   github-token:
@@ -38,6 +38,7 @@ runs:
       env:
         RECEIPT: ${{ inputs.receipt-path }}
         PUBKEY: ${{ inputs.public-key }}
+        FAIL_ON_UNVERIFIED: ${{ inputs.fail-on-unverified }}
       run: |
         if [[ "$PUBKEY" == *"PRIVATE KEY"* ]]; then
           echo "::error::The public-key input holds a private key. Use the text of ashline.pub. The private key may now be in this workflow's logs, so replace it: ashline keygen --force"
@@ -48,9 +49,13 @@ runs:
           PUBKEY="$RUNNER_TEMP/ashline.pub"
         fi
 
-        # Exits non-zero for a missing, malformed, mis-signed or unverified receipt.
+        # Any value except "false" is strict, so a typing mistake cannot weaken the check.
+        strict=--fail-on-unverified
+        if [[ "$FAIL_ON_UNVERIFIED" == "false" ]]; then strict=; fi
+
+        # Exits non-zero for a missing, malformed or mis-signed receipt, or an unrevoked key.
         # The report states the signature status separately from the overall result.
-        if ashline verify --receipt "$RECEIPT" --pubkey "$PUBKEY" --fail-on-unverified \
+        if ashline verify --receipt "$RECEIPT" --pubkey "$PUBKEY" $strict \
           --report "$RUNNER_TEMP/ashline-comment.md"; then
           echo "result=pass" >> "$GITHUB_OUTPUT"
         else
@@ -96,9 +101,9 @@ runs:
             });
           }
 
-    - name: Fail on unverified
+    - name: Fail on a bad receipt
       shell: bash
-      if: inputs.fail-on-unverified == 'true' && steps.verify.outputs.result != 'pass'
+      if: steps.verify.outputs.result != 'pass'
       run: |
         echo "::error::Ashline receipt verification failed. See the Verify receipt step for details."
         exit 1
