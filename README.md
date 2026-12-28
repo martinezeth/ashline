@@ -3,7 +3,7 @@
 > Find leaked keys, move them out of your code, and check with the provider that the old ones are revoked.
 
 [![Tests](https://github.com/martinezeth/ashline/actions/workflows/tests.yml/badge.svg)](https://github.com/martinezeth/ashline/actions/workflows/tests.yml)
-[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/martinezeth/ashline/blob/main/LICENSE)
 
 Replacing a leaked key in code does not turn the key off. Ashline handles both halves:
 
@@ -32,13 +32,13 @@ You still revoke the keys yourself, in the provider's console. Ashline tells you
 Requires Python 3.11+ and [gitleaks](https://github.com/gitleaks/gitleaks) 8.26 or newer on `PATH`. Older versions miss some encoded keys.
 
 ```bash
-pipx install git+https://github.com/martinezeth/ashline
+pipx install ashline-sec
 
 # with AWS Secrets Manager support
-pipx install 'ashline-pkg[aws] @ git+https://github.com/martinezeth/ashline'
+pipx install 'ashline-sec[aws]'
 ```
 
-[pipx](https://pipx.pypa.io) keeps Ashline apart from your projects and makes `ashline` available everywhere. The package is called `ashline-pkg`, because `ashline` on PyPI is an unrelated project. Do not run `pip install ashline`.
+[pipx](https://pipx.pypa.io) keeps Ashline apart from your projects and makes `ashline` available everywhere. The package is called `ashline-sec`, because `ashline` on PyPI is an unrelated project. Do not run `pip install ashline`.
 
 ## Quickstart
 
@@ -339,8 +339,8 @@ Before you rely on a beta integration, try it with a key or account you can affo
 
 ## Security
 
-Found a way to make Ashline leak a key, or sign a wrong receipt? Report it privately, as described in [SECURITY.md](SECURITY.md).
+Found a way to make Ashline leak a key, or sign a wrong receipt? Report it privately, as described in [SECURITY.md](https://github.com/martinezeth/ashline/blob/main/SECURITY.md).
 
 ## License
 
-[Apache-2.0](LICENSE)
+[Apache-2.0](https://github.com/martinezeth/ashline/blob/main/LICENSE)
