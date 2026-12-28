@@ -88,7 +88,7 @@ function diffHTML(rows) {
 /* ---------- status words ---------- */
 /* A key that is no longer in the code and was never stored has no variable. */
 const nameOf = f => f.env_var || cap(keyName(f.provider));
-const PROVIDERS = { openai: "OpenAI", github: "GitHub", aws: "AWS", private: "Private Key", generic: "Unknown Provider" };
+const PROVIDERS = { openai: "OpenAI", github: "GitHub", gitlab: "GitLab", aws: "AWS", private: "Private Key", generic: "Unknown Provider" };
 const cap = text => text ? text[0].toUpperCase() + text.slice(1) : "";
 const providerName = id => PROVIDERS[id] || cap(id);
 /* "Leaked GitHub key", but "Leaked private key" and "Leaked key". */
@@ -99,8 +99,10 @@ const SKIPPED = {
   no_check: "Ashline has no check for this provider",
   aws_pair: "Ashline needs both halves of the AWS key to check it",
   kind: "Ashline cannot check this kind of key",
-  issuer: "Ashline did not send this key, because it cannot tell who issued it",
+  issuer: "Ashline does not send this key, because it cannot tell who issued it",
 };
+/* The last check left this key out, because the user did not tick it. */
+const heldBack = f => !!D.checked_at && !f.old_key_status && !f.check_skipped;
 function statusOf(f) {
   if (f.old_key_status === "live") return ["fail", "Old Key Still Live"];
   if (f.old_key_status === "revoked") {
@@ -109,6 +111,7 @@ function statusOf(f) {
     return ["pass", "Old Key Revoked"];
   }
   if (f.old_key_status === "unknown") return ["wait", `Not Proven Revoked (${answer(f.old_http_code)})`];
+  if (heldBack(f)) return ["wait", "Not Checked: You Did Not Send It"];
   if (D.checked_at) return ["wait", f.check_skipped === "issuer" ? "Not Checked: Can't Tell Who Issued This Key" : "Could Not Be Checked"];
   if (f.encoded_in_file) return ["wait", "Fix by Hand"];
   if (f.replaced) return ["wait", "Replaced, Not Checked Yet"];
@@ -260,15 +263,15 @@ function renderChecks() {
     : live ? `${plural(live, "Old Key")} Still ${live === 1 ? "Works" : "Work"}` : unproven ? `${plural(unproven, "Old Key")} Not Proven Revoked` : "All Old Keys Are Revoked";
   const alive = D.findings.filter(f => f.old_key_status === "live"), names = [...new Set((live ? alive : D.findings).map(f => providerName(f.provider)))];
   const one = names.length === 1 && (alive[0] || D.findings[0]).console_url ? names[0] : "";
-  const next = !checked ? sendsTo().length ? "This check is optional. Ashline shows where they would go and asks you before it sends any." : "Ashline cannot check any of these keys, so it sends none. Revoke each one yourself."
+  const next = !checked ? sendable().length ? "This check is optional. Ashline shows where each key would go, and you pick the ones to send." : "Ashline cannot check any of these keys, so it sends none. Revoke each one yourself."
     : live ? `Revoke ${live === 1 ? "it" : "them"}${one ? ` on ${esc(one)}` : " with the provider"}, then click Check Keys again.`
     : unproven ? "The Result column says why. Revoke each key, then click Check Keys again."
     : D.summary.in_working_tree ? "They no longer work, but they are still in your code. Go to Findings to take them out."
     : `${one ? esc(one) : "The providers"} no longer ${one ? "accepts" : "accept"} ${D.findings.length === 1 ? "the old key" : "the old keys"}. Commit your fix and .ashline/receipt.json for the PR Gate.`;
   const rows = D.findings.map(f => {
-    const [k, t] = checked ? statusOf(f) : ["todo", "Not Checked"], bad = f.old_key_status === "live";
+    const [k, t] = checked && !heldBack(f) ? statusOf(f) : ["todo", "Not Checked"], bad = f.old_key_status === "live";
     const why = f.check_skipped ? SKIPPED[f.check_skipped]
-      : f.old_key_status === "unknown" ? unknownWhy(f) : bad ? "Revoke it, then check again" : "";
+      : heldBack(f) ? "You did not tick it, so it was not sent" : f.old_key_status === "unknown" ? unknownWhy(f) : bad ? "Revoke it, then check again" : "";
     return `<tr><td data-label="Leaked Key"><span class="top"><b class="mono b500">${esc(nameOf(f))}</b><span class="mono t3">${esc(f.handle)}</span></span><span class="sub">${esc(providerName(f.provider))}</span></td>
       <td data-label="Old Key" class="${bad ? "bad" : ""}">${cell(f.old_key_status, f.old_http_code, "Not Checked")}</td><td data-label="New Key">${newCell(f)}</td>
       <td data-label="Result" class="${bad ? "bad" : ""}"><span class="res ${k === "todo" ? "t3" : k}">${I[k]()}${f.verified ? "Verified" : bad ? "Unrevoked Key" : k === "todo" ? "Not Checked" : f.old_key_status === "revoked" ? esc(t) : "Not Proven"}</span><span class="sub">${why}</span></td>
@@ -333,20 +336,39 @@ function renderReceipt() {
 }
 
 /* ---------- what leaves this computer ---------- */
-/* Agreeing covers the hosts that were shown. If one is added, the user is asked again. */
-const sendsTo = () => D.findings.length ? D.check_plan.hosts : [];
-const agreed = () => sendsTo().every(h => S.agreed.includes(h));
-const boldHosts = text => sendsTo().reduce((t, h) => t.replace(h, `<b class="mono">${h}</b>`), esc(text));
+/* The user agrees to each key by itself. A key that is found later was not agreed to, so the page asks again. */
+const sendable = () => D.findings.length ? D.check_plan.keys : [];
+const agreed = () => sendable().every(k => S.agreed.includes(k.id));
+const listed = items => items.length > 1 ? `${items.slice(0, -1).join(", ")} and ${items.at(-1)}` : items[0] || "";
+const hostList = hosts => listed(hosts.map(h => `<b class="mono">${esc(h)}</b>`));
+function sendsLine() {
+  const n = sendable().length;
+  if (!n) return "No key will be sent: Ashline cannot check any of these keys.";
+  return `Check Keys ${agreed() ? "sends" : "asks first, then sends"} ${agreed() || n === 1 ? "" : "up to "}${plural(n, "key")} over HTTPS to ${hostList(D.check_plan.hosts)}`;
+}
+/* Which key it is and where it was found, for one or more findings that share it. */
+function keyLabel(findings) {
+  const names = [...new Set(findings.map(nameOf))], places = [...new Set(findings.map(f => `${f.file_path}:${f.line}`))];
+  return `<b class="mono">${esc(names.join(", "))}</b><small>${esc(providerName(findings[0].provider))} · <span class="mono">${esc(places.slice(0, 2).join(", "))}</span>${places.length > 2 ? ` and ${places.length - 2} more` : ""}</small>`;
+}
+const ticks = () => [...document.querySelectorAll("#askKeys [data-key]")];
+function askChanged() {
+  const n = ticks().filter(t => t.checked).length, all = $("#askAll");
+  $("#askSend").disabled = !n;
+  $("#askSend").textContent = n ? `Send ${plural(n, "Key")} and Check` : "Send and Check";
+  if (all) { all.checked = n === ticks().length; all.indeterminate = n > 0 && !all.checked; }
+}
 function askToSend() {
-  const p = D.check_plan, one = p.count === 1, names = [...new Set(D.findings.filter(f => !f.check_skipped).map(f => providerName(f.provider)))];
-  const last = names.pop();
-  $("#askTitle").textContent = `Send ${plural(p.count, "Key")} to ${names.length ? names.join(", ") + " and " : ""}${last}?`;
-  $("#askSends").innerHTML = boldHosts(p.summary);
-  $("#askNotes").innerHTML = [...p.details, "This check is optional. Everything else works without it. Nothing is sent until you click Send and Check."].map(n => `<li>${esc(n)}</li>`).join("");
-  $("#askAgree").textContent = `I understand ${one ? "this key" : "these keys"} will leave my computer`;
-  $("#agree").checked = false; $("#askSend").disabled = true;
+  const keys = sendable(), one = keys.length === 1, skipped = D.findings.filter(f => f.check_skipped);
+  $("#askTitle").textContent = one ? `Send 1 Key to ${providerName(keys[0].provider)}?` : "Which Keys Do You Want to Send?";
+  $("#askKeys").innerHTML = `<legend>${one ? "If you tick this key, it will leave your computer" : "Each key you tick will leave your computer"}, over HTTPS, to the address shown.</legend>
+    ${one ? "" : `<label class="all"><input type="checkbox" id="askAll"><span>Select All ${keys.length} Keys</span></label>`}
+    ${keys.map(k => `<label><input type="checkbox" data-key="${esc(k.id)}"${S.agreed.includes(k.id) ? " checked" : ""}><span>${keyLabel(D.findings.filter(f => k.handles.includes(f.handle)))}<span class="to">Goes to ${hostList(k.hosts)}</span></span></label>`).join("")}`;
+  $("#askSkipped").innerHTML = skipped.length ? `<h3>Not Sent to Anyone</h3>${skipped.map(f => `<div>${keyLabel([f])}<span class="to">${SKIPPED[f.check_skipped]}. Revoke it yourself.</span></div>`).join("")}` : "";
+  $("#askNotes").innerHTML = [...D.check_plan.details, "This check is optional. Everything else works without it. Nothing is sent until you click Send."].map(n => `<li>${esc(n)}</li>`).join("");
+  askChanged();
   $("#ask").showModal();
-  $("#agree").focus();
+  $("#askKeys input").focus();
 }
 
 /* ---------- shell ---------- */
@@ -386,7 +408,7 @@ function renderShell() {
   $("#cancel").hidden = !pending || D.preview.auto; $("#cancel").disabled = !!S.busy;
   face("#runCheck", "check", "Check Keys", "Checking…", I.play, !D.findings.length);
   $("#sends").hidden = !D.findings.length;
-  $("#sends").innerHTML = boldHosts(D.check_plan.short.replace(/^Sends/, "Check Keys sends"));
+  $("#sends").innerHTML = sendsLine();
   // The next step stands out.
   $("#fix").classList.toggle("main", fixable());
   const allRevoked = D.findings.every(f => f.old_key_status === "revoked");
@@ -402,7 +424,7 @@ function render() {
   renderShell();
   S.sel = Math.min(S.sel, Math.max(0, D.findings.length - 1));
   if (!D.findings.length && S.view !== 3) {
-    const empty = `<div class="empty"><h2>No Leaked Secrets Found</h2><p>gitleaks found nothing in this repository's commits. Uncommitted changes are not scanned here. Use ashline scan --staged for staged ones.</p></div>`;
+    const empty = `<div class="empty"><h2>No Known Key Patterns Found</h2><p>This does not prove there are none. gitleaks looks for known key formats and for names such as api_key, so an unusual key can be missed. You can add your own rules in .gitleaks.toml.</p><p>Only commits are scanned here. Use ashline scan --staged for staged changes.</p></div>`;
     $("#side").innerHTML = ""; $("#detail").innerHTML = empty; $("#v2").innerHTML = empty;
   } else {
     if (S.view === 1) { renderSide(); renderDetail(); }
@@ -452,8 +474,11 @@ async function autoPreview() {
 const runCheck = () => {
   if (S.busy || !D.findings.length) return;
   if (!agreed()) { askToSend(); return; }
+  check();
+};
+const check = () => {
   S.view = 2;
-  run("check", () => api("/api/check", { vault: S.vault, agreed_hosts: S.agreed }), "Check done");
+  run("check", () => api("/api/check", { vault: S.vault, agreed_keys: S.agreed }), "Check done");
 };
 const apply = async () => {
   await run("apply", () => {
@@ -669,13 +694,17 @@ $("#key").addEventListener("toggle", e => {
   box.style.top = Math.max(12, Math.min(at.bottom + 8, innerHeight - box.offsetHeight - 12)) + "px";
 });
 $("#runCheck").addEventListener("click", runCheck);
-$("#agree").addEventListener("change", e => { $("#askSend").disabled = !e.target.checked; });
+$("#askKeys").addEventListener("change", e => {
+  if (e.target.id === "askAll") ticks().forEach(t => { t.checked = e.target.checked; });
+  askChanged();
+});
 for (const id of ["#askClose", "#askCancel"]) $(id).addEventListener("click", () => $("#ask").close());
 $("#askSend").addEventListener("click", () => {
-  if (!$("#agree").checked) return;
-  S.agreed = [...sendsTo()];
+  const chosen = ticks().filter(t => t.checked).map(t => t.dataset.key);
+  if (!chosen.length) return;
+  S.agreed = chosen;
   $("#ask").close();
-  runCheck();
+  check();
 });
 $("#rescan").addEventListener("click", rescan);
 $("#t3Close").addEventListener("click", () => $("#t3").close());

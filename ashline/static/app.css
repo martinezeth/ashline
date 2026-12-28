@@ -264,11 +264,20 @@ select.field{font:13px var(--sans);width:100%}
 #ask[open]{animation:show .12s ease-out}
 #ask .m-h{height:auto;min-height:52px;padding-top:10px;padding-bottom:10px}
 .ask-b{padding:18px 20px;color:var(--text-2);font-size:14px;line-height:1.5;overflow-wrap:anywhere}
-#askSends{color:var(--text)}
-#askNotes{margin:12px 0 0;padding-left:18px}
-#askNotes li+li{margin-top:6px}
-.ask-b label{display:flex;align-items:center;gap:10px;margin-top:16px;padding:12px;border:1px solid var(--wait-line);border-radius:8px;background:var(--wait-bg);color:var(--text);font-weight:500;cursor:pointer}
-.ask-b input{width:16px;height:16px;margin:0;flex:none;accent-color:var(--wait)}
+#ask .ask-b{max-height:calc(100vh - 170px);overflow:auto}
+#ask .m-f .btn{white-space:nowrap}
+#askKeys{border:1px solid var(--wait-line);border-radius:8px;background:var(--wait-bg);min-width:0}
+#askKeys legend{float:left;width:100%;padding:12px 12px 8px;color:var(--text);font-weight:500}
+#askKeys label{clear:both;display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border-top:1px solid var(--wait-line);color:var(--text);cursor:pointer}
+#askKeys input{width:16px;height:16px;margin:2px 0 0;flex:none;accent-color:var(--wait)}
+#ask small,#ask .to{display:block;font-size:12px;line-height:18px;color:var(--text-2)}
+#ask .to b{color:var(--text);font-weight:500}
+#askSkipped:not(:empty){margin-top:14px;padding:12px;border:1px solid var(--line);border-radius:8px}
+#askSkipped h3{font-size:13px;color:var(--text)}
+#askSkipped div{margin-top:8px}
+#askSkipped b{color:var(--text);font-weight:500}
+#askNotes{margin:14px 0 0;padding-left:18px;font-size:13px}
+#askNotes li+li{margin-top:4px}
 .empty{padding:40px 24px;color:var(--text-2);max-width:640px}
 .empty h2{font-size:16px;color:var(--text);margin-bottom:6px}
 .empty p+p{margin-top:8px}

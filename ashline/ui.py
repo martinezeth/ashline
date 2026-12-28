@@ -124,6 +124,8 @@ class Session:
     def __init__(self, path: str = ".", vault: str = "local") -> None:
         self.path = path
         self.token = secrets.token_urlsafe(32)
+        # Names the keys in the page's agreement. Kept for the session, so a rescan changes none.
+        self.salt = secrets.token_bytes(32)
         self.default_vault = vault
         self.lock = threading.Lock()
         # Checks every JSON response. Separate from the per-sweep guard on model requests.
@@ -268,10 +270,17 @@ class Session:
             # What a check would send, shown before the user can start one.
             "check_plan": {
                 "summary": plan.summary(),
-                "short": plan.short(),
                 "details": plan.details(),
                 "hosts": plan.hosts,
-                "count": plan.count,
+                "keys": [
+                    {
+                        "id": k.digest(self.salt),
+                        "provider": k.provider,
+                        "handles": k.handles,
+                        "hosts": k.hosts,
+                    }
+                    for k in plan.keys
+                ],
             },
             "gate": receipt["gate"],
         }
@@ -457,16 +466,17 @@ class Session:
     def check(self, data: dict[str, Any]) -> dict[str, Any]:
         """Deterministic Check. Updates the receipt once no secret is left to rewrite.
 
-        Refused unless the request names every host that a key would go to: that is how the page
-        says that the user saw them and agreed.
+        Sends only the keys that the request names: those the user saw with their address and
+        ticked. Refused if there are keys to send and none was ticked.
         """
         vault = self._vault_name(data)
         if not self.scan.findings:
             raise ApiError(409, "There are no findings to check.")
         plan = CheckPlan(self.scan)
-        agreed = data.get("agreed_hosts")
-        if any(host not in (agreed if isinstance(agreed, list) else []) for host in plan.hosts):
-            raise ApiError(409, "No key was sent. Agree to where the keys go, then check again.")
+        named = data.get("agreed_keys")
+        agreed = named if isinstance(named, list) else []
+        if not plan.keep(lambda key: key.digest(self.salt) in agreed) and plan.keys:
+            raise ApiError(409, "No key was sent. Tick the keys to send, then check again.")
         # A key that was replaced by hand since the scan is no longer in the code.
         self.scan.locate()
         self.replaced -= self.scan.in_tree

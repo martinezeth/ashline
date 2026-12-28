@@ -35,6 +35,7 @@ from ashline.rewriter import (
 from ashline.scanner import (
     Finding,
     env_var_for,
+    generate_fingerprint,
     git_root,
     is_aws_access_key_id,
     run_gitleaks,
@@ -362,6 +363,20 @@ SKIP_REASONS = {
 }
 
 
+class PlannedKey:
+    """One key that a check would send. Several findings can share it, such as an AWS pair."""
+
+    def __init__(self, provider: str, key: str, hosts: tuple[str, ...]) -> None:
+        self.provider = provider
+        self.hosts = hosts
+        self.handles: list[str] = []
+        self._key = key
+
+    def digest(self, salt: bytes) -> str:
+        """Names this key without giving it away. Unlike a handle, a new scan never moves it."""
+        return generate_fingerprint(salt, f"{self.provider}:{self._key}")
+
+
 class CheckPlan:
     """What a Deterministic Check sends, and where. Made before anything is sent."""
 
@@ -369,7 +384,7 @@ class CheckPlan:
         # The key to send for each finding, by handle, and why the others are not sent.
         self.old_keys: dict[str, str] = {}
         self.skipped: dict[str, str] = {}
-        by_provider: dict[str, set[str]] = {}
+        planned: dict[tuple[str, str], PlannedKey] = {}
         github_repo = on_github(origin_url(scan.path))
         for f in scan.findings:
             verifier = get_verifier(f.provider)
@@ -391,11 +406,18 @@ class CheckPlan:
                 self.skipped[f.handle] = "issuer"
             else:
                 self.old_keys[f.handle] = key
-                by_provider.setdefault(f.provider, set()).add(key)
-        self.count = sum(len(keys) for keys in by_provider.values())
-        self.providers = list(by_provider)
-        verifiers = [v for name in by_provider if (v := get_verifier(name))]
-        self.hosts = [host for v in verifiers for host in v.hosts]
+                entry = PlannedKey(f.provider, key, verifier.hosts)
+                planned.setdefault((f.provider, key), entry).handles.append(f.handle)
+        self.keys = list(planned.values())
+        self.count = len(self.keys)
+        self.providers = list(dict.fromkeys(k.provider for k in self.keys))
+        self.hosts = list(dict.fromkeys(host for k in self.keys for host in k.hosts))
+
+    def keep(self, agreed: Callable[[PlannedKey], bool]) -> bool:
+        """Drop each key that the user did not agree to send. True if any key is left."""
+        kept = {handle for k in self.keys if agreed(k) for handle in k.handles}
+        self.old_keys = {h: key for h, key in self.old_keys.items() if h in kept}
+        return bool(self.old_keys)
 
     def short(self) -> str:
         """What leaves this computer, and where it goes."""

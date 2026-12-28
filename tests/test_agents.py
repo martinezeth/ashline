@@ -184,6 +184,8 @@ class TestAgreement:
         result = runner.invoke(app, ["sweep", str(leaky)], input=answer)
         asked = result.output.index("Send the keys to these addresses?")
         for told in ("api.github.com", "api.stripe.com", "never to an Ashline server",
+                     "SEC-001 (github) goes to api.github.com",
+                     "SEC-002 (stripe) goes to api.stripe.com",
                      "--no-verify skips this check"):
             assert told in result.output[:asked]
         assert respx.calls.call_count == (2 if answer == "y\n" else 0)
@@ -199,6 +201,17 @@ class TestAgreement:
         shown += [line for line in result.output.splitlines() if "api.github.com" in line]
         assert monitor.called and "Sends 2 keys over HTTPS to api.github.com" in shown[0]
         assert result.output.index(shown[0]) < result.output.index("old_key=")
+
+    @respx.mock
+    def test_key_that_cannot_be_checked_is_named_before_the_question(
+        self, leaky: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("ashline.cli._can_ask", lambda: True)
+        _git(leaky, "remote", "set-url", "origin", "https://git.example.com/acme/demo.git")
+        result = runner.invoke(app, ["sweep", str(leaky)], input="n\n")
+        told = "SEC-001: not sent, Ashline cannot tell who issued this key"
+        assert told in result.output[: result.output.index("Send the keys")]
+        assert respx.calls.call_count == 0
 
     def test_vault_or_model_is_never_called_offline(
         self, leaky: Path, monkeypatch: pytest.MonkeyPatch

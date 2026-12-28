@@ -263,7 +263,6 @@ def _sweep(options: _SweepOptions, data: dict[str, Any]) -> None:
         _fail_with(message, code)
 
     from ashline.engine import (
-        SKIP_REASONS,
         VAULT_NAMES,
         CheckPlan,
         Scan,
@@ -414,13 +413,6 @@ def _sweep(options: _SweepOptions, data: dict[str, Any]) -> None:
         console.print("\n[bold]Not checked. No key was sent to a provider.[/bold]")
         if vault == "local" and not use_llm:
             console.print("  Nothing left this computer.")
-    if check is not False:
-        for f in findings:
-            if reason := plan.skipped.get(f.handle):
-                console.print(
-                    f"  {f.handle}: not sent, {SKIP_REASONS[reason]}. Revoke it yourself.",
-                    soft_wrap=True,
-                )
 
     job.write_receipt(results, pk_pem, key_id)
     out_dir = scanned.root / ".ashline"
@@ -449,8 +441,21 @@ def _sweep(options: _SweepOptions, data: dict[str, Any]) -> None:
 
 def _agreed(plan: CheckPlan, options: _SweepOptions) -> bool:
     """Say what a check would send and where. True if the user agreed to it."""
+    from ashline.engine import SKIP_REASONS
+
     console.print("\n[bold]Deterministic Check (optional):[/bold]")
     console.print(f"  {plan.summary()}", soft_wrap=True)
+    for key in plan.keys:
+        verb = "goes" if len(key.handles) == 1 else "go"
+        console.print(
+            f"    {', '.join(key.handles)} ({escape(key.provider)}) {verb} to "
+            f"{', '.join(key.hosts)}",
+            soft_wrap=True,
+        )
+    for handle, reason in plan.skipped.items():
+        console.print(
+            f"    {handle}: not sent, {SKIP_REASONS[reason]}. Revoke it yourself.", soft_wrap=True
+        )
     for note in plan.details():
         console.print(f"  {note}", soft_wrap=True)
     if not plan.hosts:

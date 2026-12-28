@@ -34,8 +34,6 @@ UNDETECTED = "plain-words-nobody-flags"
 SECRETS = (GH, STRIPE, GH_NEW, MODEL_KEY, UNDETECTED)
 GITHUB_API = "https://api.github.com/user"
 STRIPE_API = "https://api.stripe.com/v1/balance"
-# What the page sends once the user has ticked the box.
-AGREED = {"agreed_hosts": ["api.github.com", "api.stripe.com"]}
 STRIPE_DEAD = httpx.Response(401, json={"error": {"code": "api_key_expired"}})
 
 
@@ -51,6 +49,12 @@ def _encodings(secret: str) -> set[str]:
         base64.urlsafe_b64encode(raw).decode().rstrip("="),
         "".join(f"\\u{ord(c):04x}" for c in secret),
     }
+
+
+def agreed(server: UIServer, *providers: str) -> dict[str, Any]:
+    """What the page sends once the user has ticked the keys of these providers, or all keys."""
+    keys = server.session.state()["check_plan"]["keys"]
+    return {"agreed_keys": [k["id"] for k in keys if not providers or k["provider"] in providers]}
 
 
 def assert_no_secrets(text: str) -> None:
@@ -283,7 +287,7 @@ class TestFlow:
         with respx.mock:
             respx.get(GITHUB_API).mock(side_effect=github)
             respx.get(STRIPE_API).mock(return_value=httpx.Response(403))
-            state = request(server, "POST", "/api/check", AGREED).json
+            state = request(server, "POST", "/api/check", agreed(server)).json
         by_provider = {f["provider"]: f for f in state["findings"]}
         assert by_provider["github"]["old_key_status"] == "revoked"
         assert by_provider["github"]["new_key_status"] == "live"
@@ -303,7 +307,7 @@ class TestFlow:
         with respx.mock:
             respx.get(GITHUB_API).mock(side_effect=github)
             respx.get(STRIPE_API).mock(return_value=STRIPE_DEAD)
-            assert request(server, "POST", "/api/check", AGREED).json["gate"] == "pass"
+            assert request(server, "POST", "/api/check", agreed(server)).json["gate"] == "pass"
         assert request(server, "POST", "/api/scan").json["summary"]["in_working_tree"] == 0
 
     def test_apply_refuses_a_changed_file(self, server: UIServer, repo: Path) -> None:
@@ -317,7 +321,7 @@ class TestFlow:
         with respx.mock:
             respx.get(GITHUB_API).mock(return_value=httpx.Response(200))
             respx.get(STRIPE_API).mock(return_value=httpx.Response(200))
-            state = request(server, "POST", "/api/check", AGREED).json
+            state = request(server, "POST", "/api/check", agreed(server)).json
         assert state["receipt_written"] is False and not (repo / ".ashline").exists()
         assert state["summary"]["live"] == 3
 
@@ -468,7 +472,7 @@ class TestTrackedVaultFile:
         with respx.mock:
             respx.get(GITHUB_API).mock(return_value=httpx.Response(401))
             respx.get(STRIPE_API).mock(return_value=STRIPE_DEAD)
-            assert request(server, "POST", "/api/check", AGREED).status == 200
+            assert request(server, "POST", "/api/check", agreed(server)).status == 200
         assert (repo / ".env").read_text() == "PORT=8080\n"
 
     def test_page_wording(self, server: UIServer) -> None:
@@ -502,7 +506,7 @@ class TestStandalone:
         with respx.mock:
             respx.get(GITHUB_API).mock(return_value=httpx.Response(401))
             respx.get(STRIPE_API).mock(return_value=STRIPE_DEAD)
-            assert request(server, "POST", "/api/check", AGREED).json["gate"] == "pass"
+            assert request(server, "POST", "/api/check", agreed(server)).json["gate"] == "pass"
         assert request(server, "GET", "/api/receipt").json["signature"] == "valid"
         # Copy prompt and the draft link need no t3 either.
         shown = request(server, "GET", "/api/t3/prompt?handle=SEC-001").json
@@ -659,8 +663,9 @@ class TestAgreement:
 
     @pytest.mark.parametrize(
         "body",
-        [{}, {"agreed_hosts": []}, {"agreed_hosts": True}, {"agreed_hosts": "api.github.com"},
-         {"agreed_hosts": ["api.github.com"]}, {"agreed_hosts": [["api.stripe.com"], None]}],
+        [{}, {"agreed_keys": []}, {"agreed_keys": True}, {"agreed_keys": "SEC-001"},
+         {"agreed_keys": ["SEC-001", ["SEC-002"], None]},
+         {"agreed_hosts": ["api.github.com", "api.stripe.com"]}],
     )
     def test_check_without_it_sends_nothing(
         self, server: UIServer, repo: Path, body: dict[str, Any]
@@ -671,6 +676,52 @@ class TestAgreement:
             assert respx.calls.call_count == 0
         assert reply.status == 409 and "No key was sent" in reply.json["error"]
         assert not (repo / ".ashline").exists()
+
+    def test_only_the_ticked_key_is_sent(self, server: UIServer) -> None:
+        plan = request(server, "POST", "/api/sweep/preview").json["preview"]["plan_id"]
+        request(server, "POST", "/api/sweep/apply", {"plan_id": plan})
+        with respx.mock:
+            respx.get(STRIPE_API).mock(return_value=STRIPE_DEAD)
+            state = request(server, "POST", "/api/check", agreed(server, "stripe")).json
+            assert respx.calls.call_count == 1
+        by = {f["provider"]: f["old_key_status"] for f in state["findings"]}
+        assert by == {"github": None, "stripe": "revoked"}
+        # A key that was held back is not proven revoked, so the gate stays shut.
+        assert state["gate"] == "blocked"
+        receipt = request(server, "GET", "/api/receipt").json["receipt"]
+        statuses = {f["provider"]: f["old_key_status"] for f in receipt["findings"]}
+        assert statuses == {"github": "unknown", "stripe": "revoked"}
+
+    def test_agreement_does_not_cover_a_key_found_later(
+        self, server: UIServer, repo: Path
+    ) -> None:
+        before = agreed(server)
+        # Sorts first, so the handles of the other keys move.
+        (repo / "aaa.py").write_text(f'TOKEN = "{GH_NEW}"\n')
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-m", "y")
+        keys = request(server, "POST", "/api/scan").json["check_plan"]["keys"]
+        # The page asks again, because one of the keys is not among those agreed to.
+        assert len(keys) == 3
+        assert {k["id"] for k in keys} > set(before["agreed_keys"])
+        with respx.mock:
+            github = respx.get(GITHUB_API).mock(return_value=httpx.Response(200))
+            respx.get(STRIPE_API).mock(return_value=STRIPE_DEAD)
+            assert request(server, "POST", "/api/check", before).status == 200
+            sent = {call.request.headers["authorization"] for call in github.calls}
+        assert len(sent) == 1 and GH in sent.pop()
+
+    def test_state_lists_every_key_and_its_address(self, server: UIServer) -> None:
+        state = request(server, "GET", "/api/state").json
+        keys = state["check_plan"]["keys"]
+        assert [(k["provider"], k["hosts"]) for k in keys] == [
+            ("github", ["api.github.com"]), ("stripe", ["api.stripe.com"]),
+        ]
+        # One key in two files is one entry.
+        assert sorted(h for k in keys for h in k["handles"]) == [
+            f["handle"] for f in state["findings"]
+        ]
+        assert len(keys[0]["handles"]) == 2
 
     def test_nothing_else_sends_a_key(self, server: UIServer) -> None:
         with respx.mock:
@@ -692,10 +743,11 @@ class TestAgreement:
         assert "never to an Ashline server" in plan["details"][0]
 
     def test_key_of_an_unclear_issuer_is_never_sent(self, server: UIServer, repo: Path) -> None:
+        ticked = agreed(server)
         _git(repo, "remote", "set-url", "origin", "https://git.example.com/acme/demo.git")
         with respx.mock:
             respx.get(STRIPE_API).mock(return_value=STRIPE_DEAD)
-            state = request(server, "POST", "/api/check", AGREED).json
+            state = request(server, "POST", "/api/check", ticked).json
         github = [f for f in state["findings"] if f["provider"] == "github"]
         assert {f["check_skipped"] for f in github} == {"issuer"}
         assert {f["console_url"] for f in github} == {None}
@@ -706,7 +758,12 @@ class TestAgreement:
         assert page.index('id="sends"') < page.index('id="runCheck"') < page.index("<main>")
         script = request(server, "GET", "/static/app.js").text
         assert "if (!agreed()) { askToSend(); return; }" in script
-        assert "will leave my computer" in script
+        assert "will leave your computer" in script
+
+    def test_empty_page_does_not_promise_there_is_no_key(self, server: UIServer) -> None:
+        script = request(server, "GET", "/static/app.js").text
+        assert "No Known Key Patterns Found" in script and "does not prove" in script
+        assert "No Leaked Secrets Found" not in script
 
 
 class TestCurrentCode:
@@ -823,13 +880,14 @@ class TestStateFollowsTheRepository:
         with respx.mock:
             respx.get(GITHUB_API).mock(return_value=httpx.Response(200))
             respx.get(STRIPE_API).mock(return_value=httpx.Response(200))
-            assert request(server, "POST", "/api/check", AGREED).json["receipt_written"] is False
+            state = request(server, "POST", "/api/check", agreed(server)).json
+        assert state["receipt_written"] is False
         for name in ("app.py", "pay.py", ".env.example"):
             (repo / name).write_text("x = 1\n")
         with respx.mock:
             respx.get(GITHUB_API).mock(return_value=httpx.Response(401))
             respx.get(STRIPE_API).mock(return_value=STRIPE_DEAD)
-            state = request(server, "POST", "/api/check", AGREED).json
+            state = request(server, "POST", "/api/check", agreed(server)).json
         assert state["summary"]["in_working_tree"] == 0 and state["receipt_written"] is True
         # Ashline never stored these keys, so it must not name an entry for them.
         assert {f["env_var"] for f in state["findings"]} == {None}
@@ -843,7 +901,7 @@ class TestStateFollowsTheRepository:
         with respx.mock:
             respx.get(GITHUB_API).mock(return_value=httpx.Response(200))
             respx.get(STRIPE_API).mock(return_value=httpx.Response(200))
-            state = request(server, "POST", "/api/check", {"vault": "aws", **AGREED}).json
+            state = request(server, "POST", "/api/check", {"vault": "aws", **agreed(server)}).json
         names = {f["env_var"] for f in state["findings"] if f["provider"] == "github"}
         assert names == {"GITHUB_TOKEN_2"}
 
@@ -867,7 +925,7 @@ class TestStateFollowsTheRepository:
         with respx.mock:
             respx.get(GITHUB_API).mock(return_value=httpx.Response(401))
             respx.get(STRIPE_API).mock(return_value=STRIPE_DEAD)
-            state = request(server, "POST", "/api/check", {"vault": vault, **AGREED}).json
+            state = request(server, "POST", "/api/check", {"vault": vault, **agreed(server)}).json
         assert state["vault"] == "local"
         assert [f["env_var"] for f in state["findings"]] == names
 
@@ -962,7 +1020,7 @@ class TestNeverStuck:
         with respx.mock:
             respx.get(GITHUB_API).mock(return_value=httpx.Response(401))
             respx.get(STRIPE_API).mock(return_value=STRIPE_DEAD)
-            assert request(server, "POST", "/api/check", AGREED).status == 200
+            assert request(server, "POST", "/api/check", agreed(server)).status == 200
         assert request(server, "GET", "/api/state").status == 200
 
     def test_rescan_says_why_it_failed(
