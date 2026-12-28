@@ -802,6 +802,34 @@ class TestStateFollowsTheRepository:
         request(server, "POST", "/api/sweep/preview", {"vault": "aws"})
         assert request(server, "GET", "/api/state").json["vault"] == "aws"
 
+    @pytest.mark.parametrize("vault", ["1password", "aws"])
+    def test_check_after_a_rescan_uses_the_vault_of_the_fix(
+        self, server: UIServer, repo: Path, vault: str
+    ) -> None:
+        plan = request(server, "POST", "/api/sweep/preview").json["preview"]["plan_id"]
+        applied = request(server, "POST", "/api/sweep/apply", {"plan_id": plan}).json
+        names = [f["env_var"] for f in applied["findings"]]
+        assert None not in names
+        request(server, "POST", "/api/scan")
+        with respx.mock:
+            respx.get(GITHUB_API).mock(return_value=httpx.Response(401))
+            respx.get(STRIPE_API).mock(return_value=STRIPE_DEAD)
+            state = request(server, "POST", "/api/check", {"vault": vault}).json
+        assert state["vault"] == "local"
+        assert [f["env_var"] for f in state["findings"]] == names
+
+    def test_new_session_finds_the_vault_of_the_fix(
+        self, server: UIServer, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        vault = _MemoryVault()
+        monkeypatch.setattr("ashline.ui.get_vault", lambda name, root: vault)
+        body = {"vault": "aws"}
+        plan = request(server, "POST", "/api/sweep/preview", body).json["preview"]["plan_id"]
+        request(server, "POST", "/api/sweep/apply", {"plan_id": plan})
+        state = Session(str(repo)).state()
+        assert state["vault"] == "aws"
+        assert None not in [f["env_var"] for f in state["findings"]]
+
     def test_edit_made_while_the_vault_answers_is_kept(
         self, server: UIServer, repo: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

@@ -211,8 +211,22 @@ class Session:
 
     def _vault_in_use(self) -> str:
         """The vault of the pending preview or of the last sweep, so a reload keeps it."""
-        job = self.plan.job if self.plan else self.job
-        return job.vault.name if job else self.default_vault
+        if self.plan:
+            return self.plan.job.vault.name
+        last = self.job.vault.name if self.job else self.default_vault
+        return self._vault_of_replaced_keys(last) or last
+
+    def _vault_of_replaced_keys(self, first: str) -> str | None:
+        """The vault that Ashline stored the keys in that are gone from the code, if any.
+
+        A key can be in more than one vault, so the given one is looked at first.
+        """
+        gone = [f for f in self.scan.findings if f.handle not in self.scan.in_tree]
+        for vault in (first, *VAULT_NAMES):
+            names = entry_names(self.scan.root, vault)
+            if any(names.get(vault_value(f._raw_value)) for f in gone):
+                return vault
+        return None
 
     def _finding(self, f: Finding, env_vars: dict[str, str | None]) -> dict[str, Any]:
         result = self.results.get(f.handle)
@@ -491,6 +505,9 @@ class Session:
         # A key that was replaced by hand since the scan is no longer in the code.
         self.scan.locate()
         self.replaced -= self.scan.in_tree
+        if not self.scan.in_tree:
+            # Nothing is left to store, so the choice of a vault no longer matters.
+            vault = self._vault_in_use()
         job = self.job
         if (
             job is None
