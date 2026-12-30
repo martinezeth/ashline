@@ -25,6 +25,7 @@ from ashline import t3
 from ashline.cli import app
 from ashline.ui import Session, UIServer, create_server
 from tests import fakes
+from tests.fake_op import FakeOp
 
 GH = fakes.github(1)
 STRIPE = fakes.stripe()
@@ -466,10 +467,7 @@ class TestTrackedVaultFile:
         self, server: UIServer, repo: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         self._track(repo)
-        monkeypatch.setattr(
-            "ashline.vaults.onepassword._run_op",
-            lambda args, stdin=None: subprocess.CompletedProcess(args, 1, b"", b""),
-        )
+        monkeypatch.setattr("ashline.vaults.onepassword._run_op", FakeOp())
         reply = request(server, "POST", "/api/sweep/preview", {"vault": "1password"})
         assert reply.status == 200 and reply.json["preview"]["vault"] == "1password"
 

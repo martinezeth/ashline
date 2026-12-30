@@ -131,6 +131,22 @@ def scan(
 def sweep(
     path: str = typer.Argument(".", help="Repository path to sweep"),
     vault: str = typer.Option("local", "--vault", help="Vault backend: local, 1password, aws"),
+    op_env: Optional[str] = typer.Option(
+        None,
+        "--op-env",
+        help=(
+            "1Password Environment, by name or ID. Needs --vault 1password. Without it, "
+            "'ashline' is used, and created if it does not exist"
+        ),
+    ),
+    op_vault: Optional[str] = typer.Option(
+        None,
+        "--op-vault",
+        help=(
+            "Store items in this regular 1Password vault instead of an Environment. Needs "
+            "--vault 1password"
+        ),
+    ),
     model: Optional[str] = typer.Option(
         None, "--model", help="LLM model ID. Required when a BYO LLM provider is used"
     ),
@@ -174,7 +190,7 @@ def sweep(
     options = _SweepOptions(
         path=path, vault=vault, model=model, provider=provider, base_url=base_url, no_llm=no_llm,
         key_id=key_id, private_key=private_key, check=check, pause=not (yes or as_json),
-        dry_run=dry_run,
+        dry_run=dry_run, op_env=op_env, op_vault=op_vault,
     )
     if not as_json:
         _sweep(options, {})
@@ -202,6 +218,8 @@ class _SweepOptions(NamedTuple):
     check: bool | None
     pause: bool
     dry_run: bool
+    op_env: str | None
+    op_vault: str | None
 
 
 def _relative(path: str, root: Path) -> str:
@@ -284,6 +302,7 @@ def _sweep(options: _SweepOptions, data: dict[str, Any]) -> None:
         Sweep,
         get_vault,
         load_signing_key,
+        onepassword_target,
         provider_client,
         safe_detail,
     )
@@ -292,6 +311,10 @@ def _sweep(options: _SweepOptions, data: dict[str, Any]) -> None:
 
     if vault not in VAULT_NAMES:
         _fail(f"Unknown vault: {vault}. Use local, 1password, or aws.", code=2)
+    try:
+        target = onepassword_target(vault, options.op_env, options.op_vault)
+    except RuntimeError as exc:
+        _fail(str(exc), code=2)
 
     try:
         scanned = Scan(path)
@@ -316,7 +339,7 @@ def _sweep(options: _SweepOptions, data: dict[str, Any]) -> None:
     except RuntimeError as exc:
         _fail(str(exc), code=2)
     try:
-        job = Sweep(scanned, get_vault(vault, scanned.root))
+        job = Sweep(scanned, get_vault(vault, scanned.root, target))
     except Exception as exc:
         known = isinstance(exc, RuntimeError)
         _fail(str(exc) if known else f"Vault error: {type(exc).__name__}", code=2)
@@ -328,6 +351,8 @@ def _sweep(options: _SweepOptions, data: dict[str, Any]) -> None:
     except Exception as exc:
         known = isinstance(exc, RuntimeError)
         detail = str(exc) if known else f"Vault error: {type(exc).__name__}."
+        if not detail.endswith((".", ")")):
+            detail += "."
         _fail(f"{detail} Nothing in the repository was changed.", code=2)
 
     for f in findings:
@@ -410,6 +435,12 @@ def _sweep(options: _SweepOptions, data: dict[str, Any]) -> None:
                 "replace it with the new key"
             )
     console.print(f"[dim]  {HISTORY_NOTE}[/dim]")
+    if job.run_command:
+        console.print(
+            f"\n[bold]Run your app with:[/bold] {escape(job.run_command)}",
+            soft_wrap=True,
+            highlight=False,
+        )
 
     results: dict[str, VerifyResult] = {}
     check_failed = False
@@ -435,6 +466,7 @@ def _sweep(options: _SweepOptions, data: dict[str, Any]) -> None:
         _sweep_json(job, places, results, warnings, plan, ran=ran),
         dry_run=False,
         receipt=".ashline/receipt.json",
+        run_command=job.run_command,
     )
     console.print(f"\n[green]Receipt written to {escape(str(out_dir / 'receipt.json'))}[/green]")
     console.print(f"[green]Markdown written to {escape(str(out_dir / 'receipt.md'))}[/green]")
@@ -595,20 +627,40 @@ def ui(
     ),
     no_open: bool = typer.Option(False, "--no-open", help="Do not open a browser"),
     vault: str = typer.Option("local", "--vault", help="Vault backend: local, 1password, aws"),
+    op_env: Optional[str] = typer.Option(
+        None,
+        "--op-env",
+        help=(
+            "1Password Environment, by name or ID. Needs --vault 1password. Without it, "
+            "'ashline' is used, and created if it does not exist"
+        ),
+    ),
+    op_vault: Optional[str] = typer.Option(
+        None,
+        "--op-vault",
+        help=(
+            "Store items in this regular 1Password vault instead of an Environment. Needs "
+            "--vault 1password"
+        ),
+    ),
 ) -> None:
     """Open the local web UI. It listens on 127.0.0.1 only."""
     import threading
     import webbrowser
 
-    from ashline.engine import VAULT_NAMES
+    from ashline.engine import VAULT_NAMES, onepassword_target
     from ashline.ui import Session, create_server
 
     if vault not in VAULT_NAMES:
         _fail(f"Unknown vault: {vault}. Use local, 1password, or aws.", code=2)
+    try:
+        target = onepassword_target(vault, op_env, op_vault)
+    except RuntimeError as e:
+        _fail(str(e), code=2)
     _print_banner()
     console.print("[dim]Scanning...[/dim]")
     try:
-        session = Session(path, vault=vault)
+        session = Session(path, vault=vault, onepassword=target)
     except (RuntimeError, OSError, ValueError) as e:
         _fail(str(e) if isinstance(e, RuntimeError) else f"Scan failed: {type(e).__name__}", code=2)
     try:

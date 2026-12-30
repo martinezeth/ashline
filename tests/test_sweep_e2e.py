@@ -22,6 +22,7 @@ from ashline.receipt import create_receipt, generate_keypair
 from ashline.scanner import Finding, run_gitleaks
 from ashline.vaults.local import LocalVault
 from tests import fakes
+from tests.fake_op import FakeOp
 
 runner = CliRunner()
 
@@ -497,13 +498,10 @@ class TestSweep:
         (repo / "a.py").write_text(source)
         _commit(repo)
 
-        def op(args: list[str], stdin: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
-            missing = args[:2] == ["item", "get"]
-            return subprocess.CompletedProcess(args, int(missing), b"-\n", b"")
-
-        monkeypatch.setattr("ashline.vaults.onepassword._run_op", op)
+        monkeypatch.setattr("ashline.vaults.onepassword._run_op", FakeOp(stores_wrong_value=True))
         result = _sweep(repo, "--no-llm", "--no-verify", "--vault", "1password")
         assert result.exit_code == 2 and "no code was changed" in result.output
+        assert "did not return the value" in " ".join(result.output.split())
         assert (repo / "a.py").read_text() == source
 
     def test_missing_public_key_does_not_replace_private_key(self, repo: Path) -> None:
@@ -881,21 +879,11 @@ class TestTrackedVaultFile:
     def test_other_vaults_are_unaffected(
         self, tracked: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        items: dict[str, str] = {}
-
-        def op(args: list[str], stdin: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
-            if args[:2] == ["item", "create"]:
-                template = json.loads(stdin or b"")
-                items[template["title"]] = template["fields"][0]["value"]
-                return subprocess.CompletedProcess(args, 0, b"", b"")
-            name = args[2] if args[0] == "item" else args[1].split("/")[3]
-            found = name in items
-            return subprocess.CompletedProcess(args, int(not found), items.get(name, "").encode())
-
+        op = FakeOp()
         monkeypatch.setattr("ashline.vaults.onepassword._run_op", op)
         result = _sweep(tracked, "--no-verify", "--vault", "1password")
         assert result.exit_code == 0, result.output
-        assert items == {"GITHUB_TOKEN": GH}
+        assert op.secrets("ashline") == {"GITHUB_TOKEN": GH}
         assert (tracked / ".env").read_text() == "PORT=8080\n"
 
 

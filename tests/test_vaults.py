@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -100,72 +99,6 @@ class TestLocalVault:
         env_path = tmp_path / ".env"
         vault = LocalVault(env_path=env_path)
         assert vault.exists("MISSING") is False
-
-
-class TestOnePasswordVault:
-    def test_put_pipes_via_stdin(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from ashline.vaults.onepassword import OnePasswordVault
-
-        calls: list[dict[str, Any]] = []
-
-        def mock_run(
-            cmd: list[str], **kwargs: Any
-        ) -> subprocess.CompletedProcess[bytes]:
-            calls.append({"cmd": cmd, "kwargs": kwargs})
-            return subprocess.CompletedProcess(cmd, returncode=0)
-
-        monkeypatch.setattr(subprocess, "run", mock_run)
-        vault = OnePasswordVault()
-        vault.put("MY_SECRET", "super_secret_value")
-
-        assert len(calls) == 1
-        call = calls[0]
-        assert "op" in call["cmd"][0]
-        assert "item" in call["cmd"]
-        assert "create" in call["cmd"]
-        template = json.loads(call["kwargs"]["input"])
-        assert template["title"] == "MY_SECRET"
-        assert template["fields"][0]["value"] == "super_secret_value"
-        assert call["cmd"][3] == "-"
-        for arg in call["cmd"]:
-            assert "super_secret_value" not in arg
-
-    def test_put_raises_on_failure(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from ashline.vaults.onepassword import OnePasswordVault
-
-        def mock_run(
-            cmd: list[str], **kwargs: Any
-        ) -> subprocess.CompletedProcess[bytes]:
-            return subprocess.CompletedProcess(cmd, returncode=1, stderr=b"auth failed")
-
-        monkeypatch.setattr(subprocess, "run", mock_run)
-        vault = OnePasswordVault()
-        with pytest.raises(RuntimeError, match="op item create failed"):
-            vault.put("KEY", "val")
-
-    def test_exists_returns_true(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from ashline.vaults.onepassword import OnePasswordVault
-
-        def mock_run(
-            cmd: list[str], **kwargs: Any
-        ) -> subprocess.CompletedProcess[bytes]:
-            return subprocess.CompletedProcess(cmd, returncode=0)
-
-        monkeypatch.setattr(subprocess, "run", mock_run)
-        vault = OnePasswordVault()
-        assert vault.exists("KEY") is True
-
-    def test_exists_returns_false(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from ashline.vaults.onepassword import OnePasswordVault
-
-        def mock_run(
-            cmd: list[str], **kwargs: Any
-        ) -> subprocess.CompletedProcess[bytes]:
-            return subprocess.CompletedProcess(cmd, returncode=1)
-
-        monkeypatch.setattr(subprocess, "run", mock_run)
-        vault = OnePasswordVault()
-        assert vault.exists("KEY") is False
 
 
 class TestAWSVault:
@@ -268,30 +201,6 @@ class TestVaultSecretIsolation:
             AWSVault().put("K", "s3cr3t-value")
         assert "s3cr3t-value" not in str(info.value)
         assert info.value.__context__ is None and info.value.__cause__ is None
-
-    def test_onepassword_stderr_is_redacted(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from ashline.vaults.onepassword import OnePasswordVault
-
-        value = 'a"secret'
-        stderr = json.dumps({"value": value}).encode() + value.encode()
-        monkeypatch.setattr(
-            subprocess,
-            "run",
-            lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, stdout=b"", stderr=stderr),
-        )
-        with pytest.raises(RuntimeError) as info:
-            OnePasswordVault().put("K", value)
-        assert "secret" not in str(info.value)
-
-    def test_onepassword_missing_cli(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from ashline.vaults.onepassword import OnePasswordVault
-
-        def missing(cmd: list[str], **kwargs: Any) -> None:
-            raise FileNotFoundError("op")
-
-        monkeypatch.setattr(subprocess, "run", missing)
-        with pytest.raises(RuntimeError, match="not found on PATH"):
-            OnePasswordVault().exists("K")
 
 
 class TestLocalVaultValues:

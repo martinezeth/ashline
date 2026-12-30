@@ -52,6 +52,12 @@ from ashline.receipt import evaluate_receipt, public_view, render_report
 from ashline.rewriter import read_source, redact_snippet
 from ashline.scanner import Finding, env_var_for
 from ashline.vaults.local import LocalVault, VaultFileError
+from ashline.vaults.onepassword import (
+    OnePasswordError,
+    OnePasswordTarget,
+    SignedOutError,
+    check_signed_in,
+)
 from ashline.verifiers import VerifyResult
 from ashline.wire import LeakGuard
 
@@ -123,8 +129,16 @@ class Plan:
 class Session:
     """State behind one running UI. Raw secrets stay in memory and never enter a response."""
 
-    def __init__(self, path: str = ".", vault: str = "local") -> None:
+    def __init__(
+        self,
+        path: str = ".",
+        vault: str = "local",
+        onepassword: OnePasswordTarget = OnePasswordTarget(),
+    ) -> None:
         self.path = path
+        self.onepassword = onepassword
+        # What the last sign-in check found, for the vault menu. Empty if it passed or never ran.
+        self.onepassword_note = ""
         self.token = secrets.token_urlsafe(32)
         # Names the keys in the page's agreement. Kept for the session, so a rescan changes none.
         self.salt = secrets.token_bytes(32)
@@ -265,6 +279,7 @@ class Session:
             },
             "vaults": self._vaults(),
             "vault": self._vault_in_use(),
+            "default_vault": self.default_vault,
             "vault_file_tracked": LocalVault(self.scan.root / ".env").tracked(),
             "t3_installed": t3.installed(),
             "preview": self.plan.view if self.plan else self.applied,
@@ -295,14 +310,30 @@ class Session:
         }
         labels = {"local": "Local .env", "1password": "1Password", "aws": "AWS Secrets Manager"}
         needs = {"local": "", "1password": "needs the op CLI", "aws": "needs boto3"}
+        notes = {name: "" if available[name] else needs[name] for name in VAULT_NAMES}
+        # State is read on every page load, so it never runs op itself.
+        notes["1password"] = notes["1password"] or self.onepassword_note
         return [
             {
                 "id": name,
                 "label": labels[name],
-                "note": "" if available[name] else needs[name],
+                "note": notes[name],
             }
             for name in VAULT_NAMES
         ]
+
+    def check_vault(self, data: dict[str, Any]) -> dict[str, Any]:
+        """Whether op is signed in. The page asks only once 1Password is chosen."""
+        problem = None
+        if self._vault_name(data) == "1password":
+            self.onepassword_note = ""
+            try:
+                check_signed_in()
+            except OnePasswordError as exc:
+                problem = str(exc)
+                signed_out = isinstance(exc, SignedOutError)
+                self.onepassword_note = "not signed in" if signed_out else "not answering"
+        return {"vaults": self._vaults(), "problem": problem}
 
     def receipt(self) -> dict[str, Any]:
         path = self.scan.root / ".ashline" / "receipt.json"
@@ -363,6 +394,8 @@ class Session:
 
     def _new_job(self, vault: str) -> Sweep:
         try:
+            if vault == "1password":
+                return Sweep(self.scan, get_vault(vault, self.scan.root, self.onepassword))
             return Sweep(self.scan, get_vault(vault, self.scan.root))
         except Exception as exc:
             detail = safe_detail(exc)
@@ -389,6 +422,9 @@ class Session:
             job.assign()
         except Exception as exc:
             raise ApiError(502, f"Vault error: {safe_detail(exc)}") from None
+
+        if job.vault.name == "1password":
+            self.onepassword_note = ""
 
         warnings: list[str] = []
         rewrites = job.rewrites(warnings.append)
@@ -449,7 +485,12 @@ class Session:
             h for h in self.scan.in_tree if h not in {f.handle for f in job.rewritable}
         } | remaining
         self.job, self.plan = job, None
-        self.applied = {**plan.view, "applied": True, "plan_id": None}
+        self.applied = {
+            **plan.view,
+            "applied": True,
+            "plan_id": None,
+            "run_command": job.run_command,
+        }
         self.results, self.check_log, self.checked_at = {}, [], None
         # Keys are not rotated yet, so nothing is claimed about them until a check is run.
         job.write_receipt({}, key, "local-dev-key")
@@ -601,6 +642,7 @@ class Session:
             to_fix=self._to_fix(findings, vault),
             by_hand=self.scan.encoded,
             vault=vault,
+            vault_flags=self.onepassword.flags() if vault == "1password" else [],
             sweep_fixes_more=self._to_fix(self.scan.findings, vault)
             > self._to_fix(findings, vault),
             untrack_env=vault == "local"
@@ -740,8 +782,9 @@ class _Handler(BaseHTTPRequestHandler):
             raise ApiError(403, "Cross-origin request refused.")
         if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
             raise ApiError(403, "Cross-site request refused.")
-        # The T3 Code reads need the token as well: they run t3 or ssh.
-        if self.command not in ("GET", "HEAD") or path.startswith("/api/t3/"):
+        # These reads need the token as well: they run t3, ssh or op.
+        runs_program = path == "/api/vault" or path.startswith("/api/t3/")
+        if self.command not in ("GET", "HEAD") or runs_program:
             token = self.headers.get("X-Ashline-Token") or ""
             if not hmac.compare_digest(token.encode(), self.server.session.token.encode()):
                 raise ApiError(403, "Missing or wrong session token. Reload the page.")
@@ -763,6 +806,7 @@ class _Handler(BaseHTTPRequestHandler):
                 "/api/state": session.state,
                 "/api/receipt": session.receipt,
                 "/api/code": lambda: session.code(query),
+                "/api/vault": lambda: session.check_vault(query),
                 "/api/t3/environments": session.t3_environments,
                 "/api/t3/threads": lambda: session.t3_threads(query),
                 "/api/t3/prompt": lambda: session.t3_prompt(query),

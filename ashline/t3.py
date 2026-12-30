@@ -18,7 +18,7 @@ import re
 import shlex
 import shutil
 import subprocess
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -331,11 +331,12 @@ def _prompt_steps(
     untrack_env: bool,
     revoked: str,
     needs_new_key: bool,
+    vault_flags: list[str],
 ) -> list[str]:
     """revoked is "all", "some" or "none" of the old keys."""
     steps: list[str] = []
     if to_fix:
-        sweep = f"--no-llm --vault {vault} --json"
+        sweep = f"--no-llm --vault {shlex.join([vault, *vault_flags])} --json"
         extra = (
             "\n   Ashline fixes every key at once, so it can list more files. Do not open those "
             "either."
@@ -406,6 +407,7 @@ def build_prompt(
     to_fix: Collection[str] = (),
     by_hand: Collection[str] = (),
     vault: str = "local",
+    vault_flags: Sequence[str] = (),
     sweep_fixes_more: bool = False,
     untrack_env: bool = False,
     revoked: Collection[str] = (),
@@ -454,7 +456,8 @@ def build_prompt(
 
     header = intro + "\n"
     steps = _prompt_steps(
-        bool(todo), bool(hand), stored, vault, sweep_fixes_more, untrack_env, dead, needs_new_key
+        bool(todo), bool(hand), stored, vault, sweep_fixes_more, untrack_env, dead, needs_new_key,
+        list(vault_flags),
     )
     footer = (
         "\nWhat to do:\n"

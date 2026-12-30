@@ -231,7 +231,7 @@ function renderDetail() {
   $("#detail").innerHTML = `
     <div class="d-head"><h1>${esc(nameOf(f))}</h1><span class="t2">Leaked ${esc(keyName(f.provider))} in <span class="mono">${esc(f.file_path)}:${f.line}</span></span><div class="d-act">${promptBtn("promptOpen", f)}${D.t3_installed ? t3Btn("t3Open", f) : ""}</div></div>
     <div class="now">${I[icon](18)}<div><h2>${title}</h2><p>${text}</p>${revokeBtn(f)}</div></div>
-    ${warnings.map(w => `<div class="banner wait"><strong>Check by Hand</strong><p>${esc(w)}</p></div>`).join("")}${main}`;
+    ${warnings.map(w => `<div class="banner wait"><strong>Check by Hand</strong><p>${esc(w)}</p></div>`).join("")}${p && p.applied && p.run_command ? `<div class="banner wait"><strong>Next Step</strong><p>Run your app with: <span class="mono">${esc(p.run_command)}</span></p></div>` : ""}${main}`;
 }
 
 /* ---------- view 2 ---------- */
@@ -492,6 +492,15 @@ const rescan = async () => {
   await run("scan", () => api("/api/scan", {}), "Scan done");
   if (!S.error) await autoPreview();
 };
+/* Runs only while 1Password is the choice. Nothing waits for it, and a preview checks by itself. */
+async function checkVault() {
+  const vault = S.vault;
+  if (vault !== "1password") return;
+  let r;
+  try { r = await api("/api/vault?" + new URLSearchParams({ vault })); } catch (e) { r = { vaults: D.vaults, problem: e.message }; }
+  D.vaults = r.vaults;
+  if (r.problem && S.vault === vault) { S.error = r.problem; render(); }
+}
 /* A preview belongs to the vault it was made with, so another choice drops it. */
 let settling = Promise.resolve();
 function choiceChanged() {
@@ -502,6 +511,7 @@ function choiceChanged() {
     render();
   });
   settling.then(autoPreview);
+  checkVault();
 }
 
 /* ---------- copy ---------- */
@@ -743,4 +753,5 @@ document.addEventListener("keydown", e => {
   document.querySelectorAll(".bar .sel").forEach(buildMenu);
   render();
   autoPreview();
+  if (D.default_vault === "1password" && !vaultSettled()) checkVault();
 })();

@@ -4,10 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ashline-sec"
-version = "0.1.1"
+version = "0.1.2"
 description = "Finds leaked API keys, moves them out of your code, and verifies with the provider that the old keys are actually revoked."
 requires-python = ">=3.11"
-license = "Apache-2.0"
+license = "AGPL-3.0-only"
 license-files = ["LICENSE"]
 readme = "README.md"
 authors = [

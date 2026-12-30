@@ -43,6 +43,11 @@ from ashline.scanner import (
 )
 from ashline.vaults.base import VaultAdapter
 from ashline.vaults.local import LocalVault
+from ashline.vaults.onepassword import (
+    OnePasswordEnvironment,
+    OnePasswordTarget,
+    OnePasswordVault,
+)
 from ashline.verifiers import VerifyResult, get_verifier
 from ashline.wire import LeakGuard, WireLeakError
 
@@ -107,13 +112,34 @@ def get_commit_sha(path: str) -> str:
     return result.stdout.strip()[:7] if result.returncode == 0 else "unknown"
 
 
-def get_vault(name: str, scan_root: Path) -> VaultAdapter:
+def onepassword_target(
+    vault: str, op_env: str | None = None, op_vault: str | None = None
+) -> OnePasswordTarget:
+    """Where --op-env and --op-vault point, or a SweepError if they make no sense."""
+    if op_env is not None and op_vault is not None:
+        raise SweepError(
+            "Use --op-env or --op-vault, not both: values go to one Environment or one vault."
+        )
+    for flag, value in (("--op-env", op_env), ("--op-vault", op_vault)):
+        if value is None:
+            continue
+        if vault != "1password":
+            raise SweepError(f"{flag} only works with --vault 1password.")
+        # op reads "-" as stdin, and other names like it as options.
+        if not value or value != value.strip() or value.startswith("-"):
+            raise SweepError(f"{flag} needs a name or ID that does not start with a dash or space.")
+    if op_vault is not None:
+        return OnePasswordTarget(vault=op_vault)
+    return OnePasswordTarget() if op_env is None else OnePasswordTarget(environment=op_env)
+
+
+def get_vault(
+    name: str, scan_root: Path, onepassword: OnePasswordTarget = OnePasswordTarget()
+) -> VaultAdapter:
     if name == "local":
         return LocalVault(env_path=scan_root / ".env")
     if name == "1password":
-        from ashline.vaults.onepassword import OnePasswordVault
-
-        return OnePasswordVault()
+        return onepassword.open()
     if name == "aws":
         from ashline.vaults.aws import AWSVault
 
@@ -584,7 +610,7 @@ class Sweep:
         )
 
     def preflight(self) -> None:
-        """Raise if the receipt, or store() on a local vault, would write to an unsafe place.
+        """Raise if the receipt or a local vault is an unsafe place, or 1Password is not ready.
 
         Writes nothing, so callers can refuse before a model is asked or a file is changed.
         """
@@ -593,6 +619,15 @@ class Sweep:
             self.vault.find_key(vault_value(f._raw_value)) is None for f in self.rewritable
         ):
             self.vault.check_writable()
+        if self.rewritable and isinstance(self.vault, (OnePasswordEnvironment, OnePasswordVault)):
+            self.vault.check_ready()
+
+    @property
+    def run_command(self) -> str | None:
+        """How to start the program with the values that store() put in the vault, if known."""
+        if self.rewritable and isinstance(self.vault, OnePasswordEnvironment):
+            return self.vault.run_command
+        return None
 
     def model_prompt(self) -> str:
         return build_redacted_prompt(self.rewritable, self.scan.root, self.findings)
