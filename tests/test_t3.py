@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shlex
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -151,12 +152,23 @@ class TestSsh:
     def test_branch_with_a_hash(self) -> None:
         assert "feature/#123-login" in t3.start_args("p", worktree="feature/#123-login")
 
-    def test_quoting_survives_real_shells(self, tmp_path: Path) -> None:
-        """Run the remote string through sh twice, as sshd and the login shell would."""
+    @pytest.mark.parametrize("login_shell", ["sh", "bash"])
+    def test_quoting_survives_real_shells(self, tmp_path: Path, login_shell: str) -> None:
+        """Run the remote string through two shells, as sshd and the login shell would.
+
+        sshd always sets SHELL, but a container or cron job may not, so it is set here. An empty
+        HOME keeps the developer's own shell profile out of the output.
+        """
+        shell = shutil.which(login_shell)
+        if shell is None:
+            pytest.skip(f"{login_shell} is not installed")
         canary = tmp_path / "pwned"
         path = f"/x'; touch {canary}; echo '$(touch {canary})"
         remote = t3.ssh_args("box", ["printf", "%s", path])[-1]
-        out = subprocess.run(["sh", "-c", remote], capture_output=True, text=True, check=True)
+        env = {"HOME": str(tmp_path), "SHELL": shell, "PATH": "/usr/bin:/bin"}
+        out = subprocess.run(
+            ["/bin/sh", "-c", remote], capture_output=True, text=True, check=True, env=env
+        )
         assert out.stdout == path and not canary.exists()
 
     def test_list_and_send_over_ssh(self, run: FakeRun, guard: LeakGuard) -> None:
