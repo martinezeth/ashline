@@ -276,4 +276,6 @@ Ashline delegates detection to gitleaks (honoring `.gitleaks.toml`), rewrites tr
 
 ## Security & License
 
+Want to help? See [CONTRIBUTING.md](https://github.com/martinezeth/ashline/blob/main/CONTRIBUTING.md) for setup, checks and pull request guidelines.
+
 Report security issues privately via [SECURITY.md](https://github.com/martinezeth/ashline/blob/main/SECURITY.md). Licensed under [AGPL-3.0](https://github.com/martinezeth/ashline/blob/main/LICENSE).
