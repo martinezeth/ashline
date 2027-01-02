@@ -80,6 +80,18 @@ def _receipt(repo: Path) -> dict:
     return json.loads(text)
 
 
+def test_missing_git_is_actionable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def missing_git(*_args: object, **_kwargs: object) -> None:
+        raise FileNotFoundError
+
+    monkeypatch.setattr("ashline.scanner._find_gitleaks", lambda: "gitleaks")
+    monkeypatch.setattr("ashline.scanner.subprocess.run", missing_git)
+    result = runner.invoke(app, ["scan", str(tmp_path)])
+    assert result.exit_code == 2
+    assert "git not found. Install git or add it to your PATH." in result.output
+    assert "FileNotFoundError" not in result.output
+
+
 @needs_gitleaks
 class TestScanFailuresAreNotCleanResults:
     def test_missing_path(self, tmp_path: Path) -> None:
