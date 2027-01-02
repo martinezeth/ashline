@@ -288,9 +288,12 @@ def git_root(path: str) -> Path:
     """Return the repository root for path; gitleaks reports files relative to it."""
     if not Path(path).is_dir():
         raise RuntimeError(f"Not a directory: {path}")
-    result = subprocess.run(
-        ["git", "-C", path, "rev-parse", "--show-toplevel"], capture_output=True, text=True
-    )
+    try:
+        result = subprocess.run(
+            ["git", "-C", path, "rev-parse", "--show-toplevel"], capture_output=True, text=True
+        )
+    except FileNotFoundError as e:
+        raise RuntimeError("git not found. Install git or add it to your PATH.") from e
     if result.returncode != 0:
         raise RuntimeError(f"Not a readable git repository: {path}")
     return Path(result.stdout.rstrip("\n"))
